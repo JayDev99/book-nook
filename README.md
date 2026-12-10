@@ -13,7 +13,7 @@ A pink and white reading tracker made for Sujey, built as an installable web app
 1. Create a free project at https://supabase.com.
 2. In the project, open **SQL Editor**, paste `supabase-setup.sql`, and press **Run**.
 3. Open **Authentication > URL Configuration** and set **Site URL** to the app's link.
-4. Open **Project Settings > API** and copy the **Project URL** and the **anon public** key into `config.js`.
+4. Open **Project Settings > API Keys** and copy the **Project URL** and the **publishable** key into `config.js`.
 
 Without those values the app still works, saving to the phone only.
 
