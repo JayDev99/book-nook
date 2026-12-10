@@ -1,0 +1,677 @@
+{
+'use strict';
+
+/* ---------- constants ---------- */
+const COVERS = [['#C2255C','#FF7EB0','#FFFFFF'],['#FFE3EE','#F7A8C8','#5C1033'],['#5C1033','#2A0A18','#FFD1E3'],['#F7A8C8','#E85A8F','#3A0F22'],['#FFFFFF','#FBD3E3','#9C1C4A'],['#D6336C','#7A0F3D','#FFFFFF'],['#FFF3C9','#FFD9E7','#7A0F3D']];
+const HEIGHTS = [148,126,140,118,152,132,144];
+const WIDTHS = [34,30,38,28,36,32,30];
+const PAPERS = ['#FFFFFF','#FFF0F6','#FFF8E7'];
+const ROTS = [-1.6,1.2,-0.8,1.8];
+const DAYS = ['M','T','W','T','F','S','S'];
+const HEART = 'M12 21s-8-5.3-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 5.7-8 11-8 11z';
+const RIBBON = 'M6 3h12v18l-6-4-6 4z';
+const CFG = window.BOOK_NOOK_CONFIG || {};
+const HAS_BACKEND = !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase);
+const sb = HAS_BACKEND ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } }) : null;
+const TABLE = 'book_nook_state';
+
+/* ---------- helpers ---------- */
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const parseYmd = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const todayKey = () => ymd(new Date());
+const cv = (i) => COVERS[((i % COVERS.length) + COVERS.length) % COVERS.length];
+const svgHeart = (size, fill, stroke) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="${fill}"${stroke ? ` stroke="${stroke}" stroke-width="1.5"` : ''}><path d="${HEART}"/></svg>`;
+const fmtTime = (t) => { const [h, m] = (t || '20:00').split(':').map(Number); const ap = h >= 12 ? 'PM' : 'AM'; return ((h % 12) || 12) + ':' + pad(m) + ' ' + ap; };
+const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+const lsDel = (k) => { try { localStorage.removeItem(k); } catch (e) {} };
+const ago = (ts) => {
+  if (!ts) return 'not yet';
+  const d = new Date(ts), now = new Date();
+  const days = Math.round((parseYmd(ymd(now)) - parseYmd(ymd(d))) / 864e5);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (days === 0) return 'today at ' + time;
+  if (days === 1) return 'yesterday';
+  if (days < 7) return d.toLocaleDateString([], { weekday: 'long' });
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+};
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+/* ---------- state ---------- */
+const blank = (name) => ({ v: 1, name: name || 'Reader', reading: [], tbr: [], reviews: [], readDays: [], skipDay: null, reminder: { time: '20:00', notify: false }, goal: 30, nextColor: 0, updatedAt: 0 });
+let S = null;            // saved data
+let user = null;         // supabase user or null
+let dataKey = 'bn:data:local';
+const U = { tab: 'reading', selR: null, selT: null, selV: null, justSaved: false, sheet: null, authMode: 'in', armDelete: null };
+
+function normalize(d, name) {
+  const b = blank(name);
+  const s = Object.assign(b, d || {});
+  s.reminder = Object.assign({ time: '20:00', notify: false }, s.reminder || {});
+  ['reading','tbr','reviews','readDays'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+  return s;
+}
+function loadLocal() { try { return JSON.parse(lsGet(dataKey) || 'null'); } catch (e) { return null; } }
+function save(opts) {
+  S.updatedAt = Date.now();
+  lsSet(dataKey, JSON.stringify(S));
+  mirrorReminder();
+  if (user) schedulePush();
+  if (!opts || !opts.quiet) render();
+}
+
+/* ---------- sync (Supabase) ---------- */
+let pushTimer = null, pending = false, pushing = false;
+function schedulePush() { pending = true; lsSet(dataKey + ':pending', '1'); clearTimeout(pushTimer); pushTimer = setTimeout(push, 700); }
+async function push() {
+  if (!user || !sb || pushing) return;
+  if (!navigator.onLine) return;
+  pushing = true;
+  const snapshot = S.updatedAt;
+  const { error } = await sb.from(TABLE).upsert({ user_id: user.id, data: S, updated_at: new Date(S.updatedAt).toISOString() });
+  pushing = false;
+  if (error) { console.warn('sync failed', error); return; }
+  if (S.updatedAt === snapshot) { pending = false; lsDel(dataKey + ':pending'); }
+  else push();
+}
+async function pull() {
+  if (!user || !sb || !navigator.onLine) return;
+  if (pending) { push(); return; }
+  const { data, error } = await sb.from(TABLE).select('data').eq('user_id', user.id).maybeSingle();
+  if (error) { console.warn('pull failed', error); return; }
+  if (data && data.data && (data.data.updatedAt || 0) > (S.updatedAt || 0)) {
+    S = normalize(data.data);
+    lsSet(dataKey, JSON.stringify(S));
+    mirrorReminder();
+    render();
+  }
+}
+async function startSession(u) {
+  user = u;
+  dataKey = 'bn:data:' + u.id;
+  pending = lsGet(dataKey + ':pending') === '1';
+  let local = loadLocal();
+  if (!local) {
+    const guest = (() => { try { return JSON.parse(lsGet('bn:data:local') || 'null'); } catch (e) { return null; } })();
+    if (guest && (guest.reading.length || guest.tbr.length || guest.reviews.length)) local = guest;
+  }
+  const metaName = (u.user_metadata && u.user_metadata.name) || (u.email || '').split('@')[0];
+  S = normalize(local, metaName);
+  if (navigator.onLine) {
+    const { data, error } = await sb.from(TABLE).select('data').eq('user_id', u.id).maybeSingle();
+    if (!error) {
+      if (data && data.data && (!local || (data.data.updatedAt || 0) >= (S.updatedAt || 0)) && !pending) S = normalize(data.data, metaName);
+      else { lsSet(dataKey, JSON.stringify(S)); schedulePush(); }
+    }
+  }
+  lsSet(dataKey, JSON.stringify(S));
+  mirrorReminder();
+  showApp();
+}
+function endSession() {
+  user = null; S = null; dataKey = 'bn:data:local';
+  showAuth();
+}
+
+/* ---------- derived ---------- */
+function streak() {
+  const set = new Set(S.readDays);
+  const d = new Date();
+  if (!set.has(ymd(d))) d.setDate(d.getDate() - 1);
+  let n = 0;
+  while (set.has(ymd(d))) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+function weekDays() {
+  const now = new Date(); const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+  const set = new Set(S.readDays); const t = todayKey();
+  return DAYS.map((label, i) => { const d = new Date(mon); d.setDate(mon.getDate() + i); const k = ymd(d); return { label, on: set.has(k), today: k === t, future: k > t }; });
+}
+const readToday = () => S.readDays.includes(todayKey());
+function markRead(on) {
+  const t = todayKey();
+  S.readDays = S.readDays.filter((d) => d !== t);
+  if (on) { S.readDays.push(t); S.skipDay = null; }
+  S.readDays.sort();
+  if (S.readDays.length > 800) S.readDays = S.readDays.slice(-800);
+}
+const goalDone = () => { const y = String(new Date().getFullYear()); return S.reviews.filter((r) => (r.date || '').startsWith(y)).length; };
+const nextColor = () => { const c = S.nextColor || 0; S.nextColor = c + 1; return c; };
+const short = (t) => (t.length > 19 ? t.slice(0, 18).trim() + '…' : t);
+
+/* ---------- render ---------- */
+function render() {
+  if (!S) return;
+  renderShelf(); renderMain(); renderNav(); renderSheet();
+}
+
+function renderShelf() {
+  const list = U.tab === 'reading' ? S.reading : U.tab === 'reviews' ? S.reviews : S.tbr;
+  const sel = U.tab === 'reading' ? curReading()?.id : U.tab === 'reviews' ? U.selV : curTbr()?.id;
+  const max = Math.max(3, Math.min(9, Math.floor((Math.min(window.innerWidth, 520) - 170) / 35)));
+  const spines = list.slice(0, max).map((b, i) => {
+    const c = cv(b.c), on = b.id === sel;
+    return `<button class="spine" data-act="spine" data-id="${esc(b.id)}" aria-label="${esc(b.title)}" style="width:${WIDTHS[i % 7]}px;height:${HEIGHTS[i % 7]}px;transform:translateY(${on ? -12 : 0}px);background:linear-gradient(90deg,rgba(0,0,0,.14) 0%,rgba(255,255,255,.35) 22%,rgba(255,255,255,0) 45%,rgba(0,0,0,.1) 100%),${c[0]};color:${c[2]};box-shadow:${on ? '0 0 0 2px #fff,0 10px 20px rgba(232,62,126,.6)' : 'inset 0 0 0 1px rgba(122,15,61,.12)'}">
+      <span class="band1" style="background:${c[2]}"></span><span class="band2" style="background:${c[2]}"></span>
+      ${U.tab === 'reading' ? '<span class="rib"></span>' : ''}<span class="t">${esc(short(b.title))}</span></button>`;
+  }).join('');
+  const bulbs = ['#FFFFFF','#FF7EB0','#FFF3C9','#FF9CC2'];
+  const ys = [21,30,34,32.5,26,25,31,32.5,29.5,22];
+  const initial = esc((S.name || 'R').trim().charAt(0).toUpperCase() || 'R');
+  const st = streak();
+  $('#shelf').innerHTML = `
+    <svg class="lights" aria-hidden="true" viewBox="0 0 390 42" preserveAspectRatio="none"><path d="M0 8 Q97 44 195 14 Q293 40 390 10" fill="none" stroke="#9C5A74" stroke-width="1.5"/>
+    <g class="bulb">${ys.map((y, i) => `<ellipse cx="${19.5 + i * 39}" cy="${y}" rx="4.5" ry="6" fill="${bulbs[i % 4]}"/>`).join('')}</g></svg>
+    <button class="me" data-act="profile" aria-label="Your profile and settings">${initial}</button>
+    <div class="bubble-row"><div class="bubble">
+      <svg class="bow" aria-hidden="true" width="34" height="20" viewBox="0 0 34 20"><path d="M17 10 C8 0 0 4 3 10 C0 16 8 20 17 10 C26 20 34 16 31 10 C34 4 26 0 17 10Z" fill="#E83E7E"/><circle cx="17" cy="10" r="3.5" fill="#B0215A"/></svg>
+      <h1>Book Nook</h1>
+      <p>Hi, ${esc(S.name)} · <span>${st}-day streak</span></p>
+    </div></div>
+    <div class="case">
+      <div class="books">
+        <svg class="plant" aria-hidden="true" width="50" height="86" viewBox="0 0 50 86"><path d="M25 46 C10 40 4 26 8 14 C18 20 24 32 25 46Z" fill="#7FB89A"/><path d="M25 46 C40 38 46 24 42 10 C32 18 26 30 25 46Z" fill="#5E9E7E"/><path d="M25 46 C22 30 24 14 30 2 C34 16 30 32 25 46Z" fill="#8FC7A8"/><path d="M9 46 H41 L37 84 H13Z" fill="#fff" stroke="#F7A8C8" stroke-width="2"/><circle cx="19" cy="58" r="2.5" fill="#FF9CC2"/><circle cx="31" cy="64" r="2.5" fill="#FF9CC2"/><circle cx="23" cy="73" r="2.5" fill="#FF9CC2"/></svg>
+        ${spines || `<p class="empty-shelf">${U.tab === 'reviews' ? 'No reviews yet' : 'This shelf is empty'}</p>`}
+        <div class="stack" aria-hidden="true">${svgHeart(18, '#E83E7E')}<div style="width:50px;height:11px;background:#fff;border:1px solid #F7A8C8"></div><div style="width:58px;height:12px;background:#E83E7E"></div><div style="width:54px;height:10px;background:#FFD1E3"></div><div style="width:60px;height:13px;background:#7A0F3D"></div></div>
+      </div>
+      <div class="plank" aria-hidden="true"></div>
+      <div class="brackets" aria-hidden="true"><svg width="20" height="16" viewBox="0 0 20 16"><path d="M0 0H20L4 16H0Z" fill="#C97894"/></svg><svg width="20" height="16" viewBox="0 0 20 16"><path d="M0 0H20V16H16Z" fill="#C97894"/></svg></div>
+    </div>`;
+}
+
+const curReading = () => S.reading.find((b) => b.id === U.selR) || S.reading[0] || null;
+const curTbr = () => S.tbr.find((b) => b.id === U.selT) || S.tbr[0] || null;
+
+function reminderCard() {
+  const done = readToday(), skipped = S.skipDay === todayKey(), time = fmtTime(S.reminder.time), st = streak();
+  const title = done ? 'You read today!' : skipped ? 'No worries!' : 'Did you read today?';
+  const sub = done ? `${st}-day streak. See you tomorrow at ${time}` : skipped ? (new Date() < reminderDue() ? `I'll nudge you again at ${time} tonight` : `Even five pages before bed counts`) : `Daily reminder at ${time}`;
+  const wk = weekDays(); const n = wk.filter((d) => d.on).length;
+  return `<section class="remind${done ? ' done' : ''}" aria-label="Daily reading reminder">
+    <div class="row">
+      <span class="bell" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
+      <div style="flex:1"><h3>${title}</h3><p class="sub">${esc(sub)}</p></div>
+      <button class="time-btn" data-act="reminder" aria-label="Change daily reminder, now ${esc(time)}">${esc(time)}</button>
+    </div>
+    <div class="week" role="img" aria-label="Read on ${n} day${n === 1 ? '' : 's'} this week">
+      ${wk.map((d) => `<div class="day${d.on ? ' on' : ''}${d.today ? ' today' : ''}"><span>${svgHeart(14, d.on ? '#fff' : d.today ? '#F7A8C8' : '#FCE4EE')}</span>${d.label}</div>`).join('')}
+    </div>
+    ${done ? `<button class="link" data-act="unread" style="align-self:flex-start;font-size:13px">Oops, undo today</button>` : `<div class="two"><button class="btn" data-act="yes">Yes, I read!</button><button class="btn ghost" data-act="no">Not yet</button></div>`}
+  </section>`;
+}
+
+function coverHtml(b, cls) {
+  const c = cv(b.c);
+  return `<div class="cover ${cls || ''}" style="background:linear-gradient(160deg,${c[0]},${c[1]});color:${c[2]}"><span class="ct">${esc(b.title)}</span><span class="ca">${esc(b.author || '')}</span></div>`;
+}
+
+function readingView() {
+  const b = curReading();
+  let html = installBanner() + reminderCard();
+  html += `<div class="between"><h2 class="h2">Now reading</h2>${S.reading.length > 1 ? '<span class="muted" style="font-size:13px">Tap a spine to switch</span>' : `<button class="link" data-act="add" data-list="reading">+ Add a book</button>`}</div>`;
+  if (!b) {
+    html += `<div class="empty"><p class="serif">Nothing on your nightstand yet</p><p>Add the book you're reading, or start one from your To Be Read shelf.</p>
+      <div class="two" style="width:100%"><button class="btn" data-act="add" data-list="reading">Add a book</button><button class="btn ghost" data-act="tab" data-tab="tbr">To Be Read</button></div></div>`;
+  } else {
+    const pct = b.pages ? Math.min(100, Math.round(b.read / b.pages * 100)) : 0;
+    const done = b.pages && b.read >= b.pages;
+    html += `<article class="now">
+      ${coverHtml(b)}
+      <button class="icon-btn edit" data-act="edit" data-list="reading" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.title)}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>
+      <div class="info">
+        <div><h3>${esc(b.title)}</h3>${b.author ? `<p class="by">${esc(b.author)}</p>` : ''}</div>
+        <div class="row">
+          <div class="ring"><svg aria-hidden="true" width="64" height="64" viewBox="0 0 60 60"><circle cx="30" cy="30" r="25" fill="none" stroke="#FCE4EE" stroke-width="7"/><circle class="p" cx="30" cy="30" r="25" fill="none" stroke="#E83E7E" stroke-width="7" stroke-linecap="round" stroke-dasharray="${(pct / 100 * 157.1).toFixed(1)} 157.1"/></svg><b>${pct}%</b></div>
+          <p class="pg">Page <strong>${b.read}</strong><br>of ${b.pages || '?'}</p>
+        </div>
+        <p class="saved${U.justSaved ? ' ok' : ''}"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="#E83E7E"><path d="${RIBBON}"/></svg>${U.justSaved ? 'Saved! Bookmarked page ' + b.read : 'Bookmarked ' + esc(ago(b.savedAt))}</p>
+        ${done ? `<button class="btn dark small" data-act="review-cur" style="align-self:flex-start">Finished! Review it</button>` : `
+        <form class="leftoff" data-form="page" novalidate><label for="left-off">I left off on page</label>
+          <div class="row" style="gap:6px"><input id="left-off" class="num" type="number" inputmode="numeric" min="0" max="${b.pages || ''}" value="${b.read}" enterkeyhint="done">
+          <button class="btn small" type="submit"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="#fff"><path d="${RIBBON}"/></svg>Save</button></div></form>`}
+      </div>
+    </article>`;
+  }
+  const g = goalDone(), goal = S.goal || 30, bars = Math.min(goal, 40);
+  html += `<button class="goal" data-act="profile" aria-label="${new Date().getFullYear()} reading goal: ${g} of ${goal} books. Change goal">
+    <div class="between" style="width:100%"><h3>${new Date().getFullYear()} reading goal</h3><span style="font-size:14px" class="muted"><strong style="color:var(--berry)">${g}</strong> of ${goal} books</span></div>
+    <div class="bars" aria-hidden="true" style="width:100%">${Array.from({ length: bars }, (_, i) => { const on = i < Math.round(g / goal * bars); const c = cv(i)[0]; return `<span style="height:${18 + ((i * 7) % 11)}px;background:${on ? (['#FFFFFF','#FFF3C9','#FFE3EE'].includes(c) ? '#F7A8C8' : c) : '#FCE4EE'}"></span>`; }).join('')}</div>
+    <span class="muted" style="font-size:12px">Every review you pin counts as a finished book</span>
+  </button>`;
+  return html;
+}
+
+function reviewsView() {
+  const d = U.draft || { title: '', stars: 0, text: '' };
+  let html = `<h2 class="h2">Review wall</h2>
+  <form class="note lined" data-form="review" novalidate>
+    <div class="tape" aria-hidden="true"></div>
+    <label for="rv-title">Dear diary, I just read…</label>
+    <input id="rv-title" class="field" value="${esc(d.title)}" placeholder="Book title" autocomplete="off" list="rv-books">
+    <datalist id="rv-books">${[...S.reading, ...S.tbr].map((b) => `<option value="${esc(b.title)}"></option>`).join('')}</datalist>
+    <div class="hearts" role="group" aria-label="Rating">${[1,2,3,4,5].map((n) => `<button type="button" data-act="star" data-n="${n}" aria-label="Rate ${n} heart${n > 1 ? 's' : ''}" aria-pressed="${n <= d.stars}">${n <= d.stars ? svgHeart(30, '#E83E7E') : svgHeart(30, '#fff', '#E8A0BF')}</button>`).join('')}</div>
+    <label for="rv-text" class="sr">Your review</label>
+    <textarea id="rv-text" class="field" rows="3" placeholder="What did you think?">${esc(d.text)}</textarea>
+    <button class="btn block" type="submit">Pin it to the wall</button>
+  </form>`;
+  if (!S.reviews.length) html += `<div class="empty"><p class="serif">Your wall is waiting</p><p>Finish a book, give it some hearts and pin your thoughts here.</p></div>`;
+  html += S.reviews.map((r, i) => `<article class="review" id="rv-${esc(r.id)}" style="background:${PAPERS[i % 3]};transform:rotate(${ROTS[i % 4]}deg);${r.id === U.selV ? 'box-shadow:0 0 0 3px #E83E7E,0 10px 22px rgba(156,28,74,.2)' : ''}">
+      <div class="tape" aria-hidden="true" style="left:${30 + ((i * 97) % 160)}px;transform:rotate(${i % 2 ? 4 : -5}deg)"></div>
+      <div class="between" style="align-items:flex-start"><h3>${esc(r.title)}</h3><span class="date">${esc(parseYmd(r.date).toLocaleDateString([], { month: 'short', day: 'numeric' }))}</span></div>
+      <div class="hearts" role="img" aria-label="${r.stars} out of 5 hearts" style="gap:3px">${[1,2,3,4,5].map((n) => svgHeart(16, n <= r.stars ? '#E83E7E' : '#F9C9DB')).join('')}</div>
+      ${r.text ? `<q>${esc(r.text)}</q>` : ''}
+      <button class="link del" data-act="del-review" data-id="${esc(r.id)}">${U.armDelete === r.id ? 'Tap again to remove' : 'Remove'}</button>
+    </article>`).join('');
+  return html;
+}
+
+function tbrView() {
+  const p = curTbr();
+  let html = `<div class="between"><h2 class="h2">To Be Read</h2><span class="chip">${S.tbr.length} on the shelf</span></div>`;
+  if (p) {
+    html += `<article class="pick">
+      <svg aria-hidden="true" width="120" height="120" viewBox="0 0 24 24" fill="rgba(255,255,255,0.08)" style="position:absolute;right:-24px;top:-20px"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></svg>
+      ${coverHtml(p)}
+      <div style="position:relative;flex:1;display:flex;flex-direction:column;gap:6px">
+        <span class="lbl">Up next?</span>
+        <h3>${esc(p.title)}</h3>
+        <p>${esc([p.author, p.pages ? p.pages + ' pages' : ''].filter(Boolean).join(' · '))}</p>
+        <div class="row" style="gap:8px;margin-top:4px;flex-wrap:wrap">
+          <button class="btn small" data-act="start" data-id="${esc(p.id)}">Start reading</button>
+          ${S.tbr.length > 1 ? `<button class="icon-btn" data-act="shuffle" aria-label="Surprise me with another book"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg></button>` : ''}
+          <button class="icon-btn" data-act="edit" data-list="tbr" data-id="${esc(p.id)}" aria-label="Edit ${esc(p.title)}"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>
+        </div>
+      </div>
+    </article>`;
+  }
+  html += S.tbr.map((b) => `<button class="tbr${p && b.id === p.id ? ' sel' : ''}" data-act="pick-tbr" data-id="${esc(b.id)}" aria-pressed="${p && b.id === p.id}">
+      <span class="sp" aria-hidden="true" style="background:${cv(b.c)[0]}"></span>
+      <span class="tt"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</span>
+      ${b.pages ? `<span class="pp">${b.pages} p.</span>` : ''}</button>`).join('');
+  if (!S.tbr.length) html += `<div class="empty"><p class="serif">Your To Be Read shelf is empty</p><p>Time for a bookstore trip! Add the books you can't wait to start.</p></div>`;
+  html += `<button class="btn ghost block" data-act="add" data-list="tbr">+ Add to To Be Read</button>`;
+  return html;
+}
+
+function installBanner() {
+  if (isStandalone() || lsGet('bn:hideInstall') === '1') return '';
+  if (deferredInstall) return `<div class="banner"><p><b>Put Book Nook on your home screen</b> so it opens like an app.</p><button class="btn small" data-act="install">Install</button><button class="icon-btn" data-act="hide-install" aria-label="Hide" style="width:36px;height:36px">✕</button></div>`;
+  if (isIOS()) return `<div class="banner"><p><b>Add to your home screen:</b> tap the Share button <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v8h14v-8"/></svg>, then "Add to Home Screen". Reminders on iPhone only work from there.</p><button class="icon-btn" data-act="hide-install" aria-label="Hide" style="width:36px;height:36px">✕</button></div>`;
+  return '';
+}
+
+function renderMain() {
+  const m = $('#main');
+  m.innerHTML = U.tab === 'reading' ? readingView() : U.tab === 'reviews' ? reviewsView() : tbrView();
+}
+
+function renderNav() {
+  const icons = {
+    reading: '<path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"/>',
+    reviews: `<path d="${HEART}"/>`,
+    tbr: `<path d="${RIBBON}"/>`
+  };
+  $('#nav').innerHTML = [['reading','Reading'],['reviews','Reviews'],['tbr','To Be Read']].map(([id, label]) =>
+    `<button data-act="tab" data-tab="${id}"${U.tab === id ? ' aria-current="page"' : ''}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icons[id]}</svg><span>${label}</span></button>`).join('');
+}
+
+/* ---------- sheets ---------- */
+function renderSheet() {
+  const w = $('#sheet');
+  const s = U.sheet;
+  if (!s) { w.hidden = true; w.innerHTML = ''; return; }
+  if (w.dataset.key === s.key && !w.hidden) return; // keep inputs while open
+  w.dataset.key = s.key;
+  w.hidden = false;
+  w.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab" aria-hidden="true"></div>${sheetBody(s)}</div>`;
+  const f = w.querySelector('input,select,textarea'); if (f && s.focus) setTimeout(() => f.focus(), 60);
+}
+function openSheet(type, extra) { U.sheet = Object.assign({ type, key: type + ':' + uid() }, extra || {}); renderSheet(); }
+function closeSheet() { U.sheet = null; renderSheet(); }
+
+function sheetBody(s) {
+  if (s.type === 'book') {
+    const b = s.id ? (S[s.list].find((x) => x.id === s.id) || {}) : {};
+    const editing = !!s.id;
+    return `<h2 id="sheet-title">${editing ? 'Edit book' : s.list === 'reading' ? 'Add a book' : 'Add to To Be Read'}</h2>
+    <form data-form="book" class="card" style="border:0;padding:0" novalidate>
+      <label class="lab">Title<input class="field" name="title" required value="${esc(b.title || '')}" autocomplete="off" placeholder="The book's title"></label>
+      <label class="lab">Author<input class="field" name="author" value="${esc(b.author || '')}" autocomplete="off" placeholder="Optional"></label>
+      <div class="two">
+        <label class="lab">Total pages<input class="field" name="pages" type="number" inputmode="numeric" min="1" value="${b.pages || ''}" placeholder="e.g. 384"></label>
+        ${s.list === 'reading' ? `<label class="lab">Page I'm on<input class="field" name="read" type="number" inputmode="numeric" min="0" value="${b.read ?? 0}"></label>` : '<span></span>'}
+      </div>
+      <p class="err" data-err hidden></p>
+      <button class="btn block" type="submit">${editing ? 'Save changes' : 'Add to shelf'}</button>
+      ${editing ? `<div class="two">${s.list === 'reading' ? '<button type="button" class="btn ghost" data-act="move-tbr">Back to To Be Read</button>' : ''}<button type="button" class="btn danger" data-act="del-book">${U.armDelete === s.id ? 'Tap again to delete' : 'Delete book'}</button></div>` : ''}
+      <button type="button" class="link" data-act="close" style="align-self:center">Cancel</button>
+    </form>`;
+  }
+  if (s.type === 'reminder') {
+    const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+    const iosNeedsInstall = isIOS() && !isStandalone();
+    let status = '';
+    if (perm === 'unsupported' || iosNeedsInstall) status = iosNeedsInstall ? 'On iPhone, notifications only work after you add Book Nook to your home screen (Share, then Add to Home Screen) and open it from there.' : "This browser can't show notifications. The calendar reminder below works everywhere.";
+    else if (perm === 'denied') status = 'Notifications are blocked for Book Nook. Turn them on in your phone settings, or use the calendar reminder below.';
+    return `<h2 id="sheet-title">Daily reminder</h2>
+    <label class="lab">Remind me at<input class="field" type="time" id="rem-time" value="${esc(S.reminder.time)}"></label>
+    <div class="toggle"><div><b>Phone notification</b><small>${S.reminder.notify && perm === 'granted' ? 'On' : 'Off'}${perm === 'granted' ? '' : ''}</small></div>
+      <button class="btn small${S.reminder.notify && perm === 'granted' ? ' ghost' : ''}" data-act="notify-toggle"${perm === 'unsupported' || perm === 'denied' || iosNeedsInstall ? ' disabled' : ''}>${S.reminder.notify && perm === 'granted' ? 'Turn off' : 'Turn on'}</button></div>
+    ${status ? `<p class="hint">${status}</p>` : ''}
+    <p class="hint">Web apps can't wake a phone on an exact schedule, so a notification arrives at your time when Book Nook is open or was used recently, and otherwise the next time you open it. For a reminder that always rings on time, add it to your calendar too.</p>
+    <button class="btn ghost block" data-act="calendar">Add daily reminder to my calendar</button>
+    <button class="btn block" data-act="save-reminder">Save</button>`;
+  }
+  if (s.type === 'profile') {
+    const syncLine = !HAS_BACKEND ? 'Accounts are not switched on yet, so your books are saved on this phone only.' : user ? `Signed in as <b>${esc(user.email)}</b>. ${navigator.onLine ? (pending ? 'Syncing…' : 'All changes are backed up to your account.') : 'Offline: changes will sync when you are back online.'}` : '';
+    return `<h2 id="sheet-title">Your nook</h2>
+    <form data-form="profile" class="card" novalidate>
+      <label class="lab">Your name<input class="field" name="name" value="${esc(S.name)}" autocomplete="nickname"></label>
+      <label class="lab">${new Date().getFullYear()} reading goal (books)<input class="field" name="goal" type="number" inputmode="numeric" min="1" max="500" value="${S.goal || 30}"></label>
+      <button class="btn block" type="submit">Save</button>
+    </form>
+    <div class="card"><p style="font-size:14px">${syncLine}</p>
+      ${user ? `<button class="btn ghost block" data-act="change-pass">Change password</button><button class="btn dark block" data-act="signout">Sign out</button>` : ''}
+    </div>
+    ${deferredInstall && !isStandalone() ? '<button class="btn ghost block" data-act="install">Install Book Nook on this phone</button>' : ''}
+    <details class="card"><summary style="font-weight:700;cursor:pointer">More</summary>
+      <p class="muted" style="font-size:13px">${S.reading.length} reading · ${S.tbr.length} to be read · ${S.reviews.length} reviews · ${S.readDays.length} reading days logged</p>
+      <button class="btn danger block" data-act="erase">${U.armDelete === 'erase' ? 'Tap again to erase everything' : 'Erase all my books'}</button>
+    </details>
+    <button type="button" class="link" data-act="close" style="align-self:center">Close</button>`;
+  }
+  if (s.type === 'password') {
+    return `<h2 id="sheet-title">${s.recovery ? 'Choose a new password' : 'Change password'}</h2>
+    <form data-form="password" class="card" style="border:0;padding:0" novalidate>
+      <label class="lab">New password<input class="field" name="pw" type="password" autocomplete="new-password" minlength="6"></label>
+      <p class="err" data-err hidden></p>
+      <button class="btn block" type="submit">Save password</button>
+      <button type="button" class="link" data-act="close" style="align-self:center">Cancel</button>
+    </form>`;
+  }
+  return '';
+}
+
+/* ---------- auth screen ---------- */
+function showAuth(msg) {
+  $('#boot').hidden = true; $('#app').hidden = true; closeSheet();
+  const a = $('#auth'); a.hidden = false; a.className = 'gingham';
+  const m = U.authMode;
+  a.innerHTML = `
+    <div class="bubble" style="margin-top:6px"><svg class="bow" aria-hidden="true" width="34" height="20" viewBox="0 0 34 20"><path d="M17 10 C8 0 0 4 3 10 C0 16 8 20 17 10 C26 20 34 16 31 10 C34 4 26 0 17 10Z" fill="#E83E7E"/><circle cx="17" cy="10" r="3.5" fill="#B0215A"/></svg><h1>Book Nook</h1><p>your cozy reading corner</p></div>
+    <form class="panel" data-form="auth" novalidate>
+      ${m === 'reset' ? '' : `<div class="seg" role="group" aria-label="Account"><button type="button" data-act="auth-mode" data-mode="in" aria-pressed="${m === 'in'}">Sign in</button><button type="button" data-act="auth-mode" data-mode="up" aria-pressed="${m === 'up'}">Create account</button></div>`}
+      <p class="welcome">${m === 'up' ? 'Make your nook. Your books follow you to any phone.' : m === 'reset' ? "Forgot it? I'll email you a link." : 'Welcome back, bookworm.'}</p>
+      ${m === 'up' ? '<label class="lab">Your name<input class="field" name="name" autocomplete="given-name" placeholder="What should I call you?"></label>' : ''}
+      <label class="lab">Email<input class="field" name="email" type="email" autocomplete="email" inputmode="email" required></label>
+      ${m === 'reset' ? '' : `<label class="lab">Password<input class="field" name="pw" type="password" autocomplete="${m === 'up' ? 'new-password' : 'current-password'}" minlength="6" required placeholder="${m === 'up' ? 'At least 6 characters' : ''}"></label>`}
+      <p class="${msg && msg.ok ? 'ok' : 'err'}" data-err ${msg ? '' : 'hidden'}>${msg ? esc(msg.text) : ''}</p>
+      <button class="btn block" type="submit">${m === 'up' ? 'Create my nook' : m === 'reset' ? 'Send reset link' : 'Sign in'}</button>
+      ${m === 'in' ? '<button type="button" class="link" data-act="auth-mode" data-mode="reset" style="align-self:center">Forgot password?</button>' : ''}
+      ${m === 'reset' ? '<button type="button" class="link" data-act="auth-mode" data-mode="in" style="align-self:center">Back to sign in</button>' : ''}
+    </form>`;
+}
+async function submitAuth(form) {
+  const f = new FormData(form); const email = String(f.get('email') || '').trim(); const pw = String(f.get('pw') || '');
+  const errEl = form.querySelector('[data-err]'); const btn = form.querySelector('button[type=submit]');
+  const fail = (t) => { errEl.hidden = false; errEl.className = 'err'; errEl.textContent = t; btn.disabled = false; };
+  if (!/^\S+@\S+\.\S+$/.test(email)) return fail('Please enter your email address.');
+  if (!navigator.onLine) return fail("You're offline. Connect to the internet to sign in.");
+  btn.disabled = true;
+  if (U.authMode === 'reset') {
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    if (error) return fail(error.message);
+    return showAuth({ ok: true, text: 'Check your email for a link to reset your password.' });
+  }
+  if (pw.length < 6) return fail('Your password needs at least 6 characters.');
+  if (U.authMode === 'up') {
+    const name = String(f.get('name') || '').trim() || email.split('@')[0];
+    const { data, error } = await sb.auth.signUp({ email, password: pw, options: { data: { name }, emailRedirectTo: location.origin + location.pathname } });
+    if (error) return fail(error.message);
+    if (!data.session) { U.authMode = 'in'; return showAuth({ ok: true, text: 'Almost there! Open the email I just sent and tap the link to confirm, then sign in here.' }); }
+    return; // onAuthStateChange takes it from here
+  }
+  const { error } = await sb.auth.signInWithPassword({ email, password: pw });
+  if (error) return fail(error.message === 'Invalid login credentials' ? "That email and password don't match." : error.message);
+}
+
+function showApp() {
+  $('#boot').hidden = true; $('#auth').hidden = true; $('#app').hidden = false;
+  render();
+  scheduleReminder();
+}
+
+/* ---------- actions ---------- */
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2200); }
+
+document.addEventListener('click', async (e) => {
+  const wrap = e.target.closest('.sheet-wrap');
+  if (wrap && e.target === wrap) { closeSheet(); return; }
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const act = el.dataset.act, id = el.dataset.id;
+  if (act !== 'del-review' && act !== 'del-book' && act !== 'erase') U.armDelete = null;
+  switch (act) {
+    case 'tab': U.tab = el.dataset.tab; U.justSaved = false; render(); window.scrollTo({ top: 0 }); break;
+    case 'spine':
+      if (U.tab === 'reading') { U.selR = id; U.justSaved = false; }
+      else if (U.tab === 'tbr') U.selT = id;
+      else { U.selV = id; render(); const r = document.getElementById('rv-' + id); if (r) r.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+      render(); break;
+    case 'yes': markRead(true); save(); toast('Yay! Another heart for your streak'); break;
+    case 'no': S.skipDay = todayKey(); save(); break;
+    case 'unread': markRead(false); save(); break;
+    case 'reminder': openSheet('reminder'); break;
+    case 'profile': openSheet('profile'); break;
+    case 'close': closeSheet(); break;
+    case 'add': openSheet('book', { list: el.dataset.list, focus: true }); break;
+    case 'edit': openSheet('book', { list: el.dataset.list, id }); break;
+    case 'del-book': {
+      const s = U.sheet;
+      if (U.armDelete !== s.id) { U.armDelete = s.id; el.textContent = 'Tap again to delete'; return; }
+      S[s.list] = S[s.list].filter((b) => b.id !== s.id); U.armDelete = null; closeSheet(); save(); toast('Book removed'); break;
+    }
+    case 'move-tbr': {
+      const s = U.sheet; const b = S.reading.find((x) => x.id === s.id); if (!b) return;
+      S.reading = S.reading.filter((x) => x.id !== b.id); S.tbr.unshift({ id: b.id, title: b.title, author: b.author, pages: b.pages, c: b.c });
+      closeSheet(); save(); toast('Moved back to To Be Read'); break;
+    }
+    case 'pick-tbr': U.selT = id; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); break;
+    case 'shuffle': { const p = curTbr(); const others = S.tbr.filter((x) => x !== p); if (others.length) { U.selT = others[Math.floor(Math.random() * others.length)].id; render(); } break; }
+    case 'start': {
+      const b = S.tbr.find((x) => x.id === id); if (!b) return;
+      S.tbr = S.tbr.filter((x) => x.id !== id); S.reading.unshift(Object.assign({}, b, { read: 0, savedAt: null }));
+      U.tab = 'reading'; U.selR = b.id; U.selT = null; U.justSaved = false; save(); toast('Happy reading!'); break;
+    }
+    case 'review-cur': { const b = curReading(); U.draft = { title: b.title, stars: 0, text: '', fromId: b.id }; U.tab = 'reviews'; render(); window.scrollTo({ top: 0 }); break; }
+    case 'star': { keepDraft(); U.draft.stars = Number(el.dataset.n); renderMain(); break; }
+    case 'del-review':
+      if (U.armDelete !== id) { U.armDelete = id; el.textContent = 'Tap again to remove'; return; }
+      S.reviews = S.reviews.filter((r) => r.id !== id); U.armDelete = null; save(); break;
+    case 'save-reminder': {
+      const t = $('#rem-time').value || '20:00'; S.reminder.time = t; closeSheet(); save(); scheduleReminder(); toast('Reminder set for ' + fmtTime(t)); break;
+    }
+    case 'notify-toggle': {
+      const t = $('#rem-time').value || S.reminder.time; S.reminder.time = t;
+      if (S.reminder.notify && Notification.permission === 'granted') { S.reminder.notify = false; save({ quiet: true }); openSheet('reminder'); break; }
+      const p = await Notification.requestPermission();
+      S.reminder.notify = p === 'granted';
+      save({ quiet: true }); scheduleReminder(); registerPeriodic();
+      openSheet('reminder');
+      if (p === 'granted') { toast('Notifications on'); showNote('Book Nook reminders are on', 'I will nudge you at ' + fmtTime(S.reminder.time) + ' if you have not read yet.'); }
+      break;
+    }
+    case 'calendar': downloadIcs(($('#rem-time') || {}).value || S.reminder.time); break;
+    case 'install': if (deferredInstall) { deferredInstall.prompt(); const r = await deferredInstall.userChoice; deferredInstall = null; if (r.outcome === 'accepted') toast('Installed!'); render(); } break;
+    case 'hide-install': lsSet('bn:hideInstall', '1'); render(); break;
+    case 'signout': closeSheet(); await sb.auth.signOut(); break;
+    case 'change-pass': openSheet('password', { focus: true }); break;
+    case 'erase':
+      if (U.armDelete !== 'erase') { U.armDelete = 'erase'; el.textContent = 'Tap again to erase everything'; return; }
+      { const keep = { name: S.name, goal: S.goal, reminder: S.reminder }; S = normalize(keep); U.armDelete = null; closeSheet(); save(); toast('Everything erased'); }
+      break;
+    case 'auth-mode': U.authMode = el.dataset.mode; showAuth(); break;
+  }
+});
+
+function keepDraft() {
+  const t = $('#rv-title'), x = $('#rv-text');
+  U.draft = Object.assign({ title: '', stars: 0, text: '' }, U.draft || {}, t ? { title: t.value } : {}, x ? { text: x.value } : {});
+}
+
+document.addEventListener('input', (e) => { if (e.target.id === 'rv-title' || e.target.id === 'rv-text') keepDraft(); });
+
+document.addEventListener('submit', async (e) => {
+  const form = e.target; const kind = form.dataset.form; if (!kind) return;
+  e.preventDefault();
+  if (kind === 'auth') return submitAuth(form);
+  if (kind === 'page') {
+    const b = curReading(); const n = parseInt($('#left-off').value, 10);
+    if (isNaN(n)) { toast('Type the page number first'); return; }
+    b.read = Math.max(0, b.pages ? Math.min(b.pages, n) : n); b.savedAt = Date.now();
+    markRead(true); U.justSaved = true; save();
+    if (b.pages && b.read >= b.pages) toast('You finished it! Time for a review'); else toast('Saved page ' + b.read);
+    return;
+  }
+  if (kind === 'review') {
+    keepDraft(); const d = U.draft;
+    if (!d.title.trim()) { toast('Add the book title'); $('#rv-title').focus(); return; }
+    if (!d.stars) { toast('Tap the hearts to rate it'); return; }
+    const src = S.reading.find((b) => b.id === d.fromId) || [...S.reading, ...S.tbr].find((b) => b.title.toLowerCase() === d.title.trim().toLowerCase());
+    const r = { id: uid(), title: d.title.trim(), stars: d.stars, text: d.text.trim(), date: todayKey(), c: src ? src.c : nextColor() };
+    S.reviews.unshift(r);
+    if (src) { S.reading = S.reading.filter((b) => b.id !== src.id); S.tbr = S.tbr.filter((b) => b.id !== src.id); }
+    U.draft = null; U.selV = r.id; save(); toast('Pinned to your wall!');
+    return;
+  }
+  if (kind === 'book') {
+    const f = new FormData(form); const s = U.sheet;
+    const title = String(f.get('title') || '').trim(); const author = String(f.get('author') || '').trim();
+    const pages = parseInt(f.get('pages'), 10) || 0; let read = parseInt(f.get('read'), 10) || 0;
+    const err = form.querySelector('[data-err]');
+    if (!title) { err.hidden = false; err.textContent = 'Give the book a title.'; return; }
+    if (pages) read = Math.min(read, pages);
+    if (s.id) {
+      const b = S[s.list].find((x) => x.id === s.id);
+      Object.assign(b, { title, author, pages }); if (s.list === 'reading') { if (b.read !== read) b.savedAt = Date.now(); b.read = read; }
+    } else {
+      const b = { id: uid(), title, author, pages, c: nextColor() };
+      if (s.list === 'reading') { Object.assign(b, { read, savedAt: read ? Date.now() : null }); S.reading.unshift(b); U.selR = b.id; }
+      else { S.tbr.unshift(b); U.selT = b.id; }
+    }
+    closeSheet(); U.justSaved = false; save(); toast(s.id ? 'Saved' : 'Added to your shelf');
+    return;
+  }
+  if (kind === 'profile') {
+    const f = new FormData(form);
+    S.name = String(f.get('name') || '').trim() || S.name; S.goal = Math.max(1, parseInt(f.get('goal'), 10) || 30);
+    if (user) sb.auth.updateUser({ data: { name: S.name } });
+    closeSheet(); save(); toast('Saved'); return;
+  }
+  if (kind === 'password') {
+    const pw = String(new FormData(form).get('pw') || ''); const err = form.querySelector('[data-err]');
+    if (pw.length < 6) { err.hidden = false; err.textContent = 'At least 6 characters, please.'; return; }
+    const { error } = await sb.auth.updateUser({ password: pw });
+    if (error) { err.hidden = false; err.textContent = error.message; return; }
+    closeSheet(); toast('Password updated'); return;
+  }
+});
+
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && U.sheet) closeSheet(); });
+
+/* ---------- reminders ---------- */
+let remTimer = null;
+function mirrorReminder() {
+  // A copy the service worker can read for background checks.
+  if (!('caches' in window) || !S) return;
+  const body = JSON.stringify({ time: S.reminder.time, notify: S.reminder.notify, lastRead: S.readDays[S.readDays.length - 1] || null, skipDay: S.skipDay, name: S.name });
+  caches.open('bn-state').then((c) => c.put('reminder.json', new Response(body, { headers: { 'Content-Type': 'application/json' } }))).catch(() => {});
+}
+async function showNote(title, body) {
+  try {
+    const reg = await navigator.serviceWorker?.ready;
+    if (reg) return reg.showNotification(title, { body, icon: 'icons/icon-192.png', badge: 'icons/badge-96.png', tag: 'bn-reminder' });
+    new Notification(title, { body, icon: 'icons/icon-192.png' });
+  } catch (e) {}
+}
+function reminderDue() {
+  const [h, m] = S.reminder.time.split(':').map(Number);
+  const due = new Date(); due.setHours(h, m, 0, 0);
+  return due;
+}
+function nudgeIfDue() {
+  if (!S || !S.reminder.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const t = todayKey();
+  if (readToday()) return;
+  if (new Date() < reminderDue()) return;
+  if (lsGet(dataKey + ':nudged') === t) return;
+  lsSet(dataKey + ':nudged', t);
+  showNote('Did you read today?', `Hi ${S.name}! Even a few pages keeps your ${streak()}-day streak going.`);
+}
+function scheduleReminder() {
+  clearTimeout(remTimer);
+  if (!S) return;
+  nudgeIfDue();
+  let due = reminderDue(); if (due <= new Date()) due.setDate(due.getDate() + 1);
+  remTimer = setTimeout(() => { nudgeIfDue(); render(); scheduleReminder(); }, Math.min(due - new Date() + 1000, 2147483000));
+}
+async function registerPeriodic() {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    if (!('periodicSync' in reg)) return;
+    const st = await navigator.permissions.query({ name: 'periodic-background-sync' });
+    if (st.state === 'granted') await reg.periodicSync.register('bn-reminder', { minInterval: 60 * 60 * 1000 });
+  } catch (e) {}
+}
+function downloadIcs(time) {
+  const [h, m] = (time || '20:00').split(':').map(Number);
+  const d = new Date(); const stamp = (x) => x.getUTCFullYear() + pad(x.getUTCMonth() + 1) + pad(x.getUTCDate()) + 'T' + pad(x.getUTCHours()) + pad(x.getUTCMinutes()) + '00Z';
+  const local = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + 'T' + pad(h) + pad(m) + '00';
+  const end = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m + 15);
+  const localEnd = end.getFullYear() + pad(end.getMonth() + 1) + pad(end.getDate()) + 'T' + pad(end.getHours()) + pad(end.getMinutes()) + '00';
+  const ics = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Book Nook//EN','CALSCALE:GREGORIAN','BEGIN:VEVENT','UID:' + uid() + '@booknook','DTSTAMP:' + stamp(new Date()),
+    'DTSTART:' + local, 'DTEND:' + localEnd, 'RRULE:FREQ=DAILY','SUMMARY:Did you read today? 📖','DESCRIPTION:Open Book Nook and log your reading: ' + location.origin + location.pathname,
+    'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:Did you read today?','TRIGGER:PT0M','END:VALARM','END:VEVENT','END:VCALENDAR'].join('\r\n');
+  const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
+  const a = document.createElement('a'); a.href = url; a.download = 'book-nook-reminder.ics'; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast('Open the file to add it to your calendar');
+}
+
+/* ---------- install + service worker ---------- */
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; if (S) render(); });
+window.addEventListener('appinstalled', () => { deferredInstall = null; if (S) render(); });
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then(() => { if (S && S.reminder.notify) registerPeriodic(); }).catch((e) => console.warn('sw', e));
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (reloaded || !lsGet('bn:seen')) return; reloaded = true; if (!U.sheet) location.reload(); });
+}
+lsSet('bn:seen', '1');
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S) { pull(); scheduleReminder(); render(); } });
+window.addEventListener('online', () => { if (user) { if (pending) push(); else pull(); } });
+let rsz; window.addEventListener('resize', () => { clearTimeout(rsz); rsz = setTimeout(() => S && renderShelf(), 150); });
+
+/* ---------- boot ---------- */
+(async function boot() {
+  if (!HAS_BACKEND) {
+    S = normalize(loadLocal(), 'Sujey');
+    showApp();
+    return;
+  }
+  let startedFor = null;
+  sb.auth.onAuthStateChange((event, session) => {
+    if (event === 'SIGNED_OUT' || (event === 'INITIAL_SESSION' && !session)) { startedFor = null; endSession(); return; }
+    if (!session || !session.user) return;
+    const recovery = event === 'PASSWORD_RECOVERY';
+    if (startedFor !== session.user.id) {
+      startedFor = session.user.id;
+      setTimeout(() => startSession(session.user).then(() => { if (recovery) openSheet('password', { recovery: true, focus: true }); }), 0);
+    } else if (recovery) setTimeout(() => openSheet('password', { recovery: true, focus: true }), 0);
+  });
+})();
+}
