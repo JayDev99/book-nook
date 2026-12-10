@@ -205,9 +205,10 @@ function reminderCard() {
   </section>`;
 }
 
+const safeCover = (u) => (typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : '');
 function coverHtml(b, cls) {
-  const c = cv(b.c);
-  return `<div class="cover ${cls || ''}" style="background:linear-gradient(160deg,${c[0]},${c[1]});color:${c[2]}"><span class="ct">${esc(b.title)}</span><span class="ca">${esc(b.author || '')}</span></div>`;
+  const c = cv(b.c); const img = safeCover(b.cover);
+  return `<div class="cover ${cls || ''}" style="background:linear-gradient(160deg,${c[0]},${c[1]});color:${c[2]}"><span class="ct">${esc(b.title)}</span><span class="ca">${esc(b.author || '')}</span>${img ? `<img class="cimg" src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
 }
 
 function readingView() {
@@ -290,7 +291,7 @@ function tbrView() {
     </article>`;
   }
   html += S.tbr.map((b) => `<button class="tbr${p && b.id === p.id ? ' sel' : ''}" data-act="pick-tbr" data-id="${esc(b.id)}" aria-pressed="${p && b.id === p.id}">
-      <span class="sp" aria-hidden="true" style="background:${cv(b.c)[0]}"></span>
+      ${safeCover(b.cover) ? `<img class="thumb" src="${esc(safeCover(b.cover))}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;sp&quot; aria-hidden=&quot;true&quot;></span>'">` : `<span class="sp" aria-hidden="true" style="background:${cv(b.c)[0]}"></span>`}
       <span class="tt"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</span>
       ${b.pages ? `<span class="pp">${b.pages} p.</span>` : ''}</button>`).join('');
   if (!S.tbr.length) html += `<div class="empty"><p class="serif">Your To Be Read shelf is empty</p><p>Time for a bookstore trip! Add the books you can't wait to start.</p></div>`;
@@ -330,16 +331,72 @@ function renderSheet() {
   w.hidden = false;
   w.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab" aria-hidden="true"></div>${sheetBody(s)}</div>`;
   const f = w.querySelector('input,select,textarea'); if (f && s.focus) setTimeout(() => f.focus(), 60);
+  if (s.type === 'book' && s.id) { const b = S[s.list].find((x) => x.id === s.id); if (b && !b.cover && b.title) runSearch(b.title + ' ' + (b.author || '')); }
 }
 function openSheet(type, extra) { U.sheet = Object.assign({ type, key: type + ':' + uid() }, extra || {}); renderSheet(); }
 function closeSheet() { U.sheet = null; renderSheet(); }
+
+function pickedHtml(cover) {
+  const u = safeCover(cover);
+  return u ? `<img src="${esc(u)}" alt="Chosen cover" onerror="this.remove()"><button type="button" class="link" data-act="clear-cover">Remove cover</button>` : '';
+}
+let searchTimer = null, searchSeq = 0, lastResults = [];
+const olCover = (id) => `https://covers.openlibrary.org/b/id/${id}-M.jpg`;
+async function searchOpenLibrary(q) {
+  const r = await fetch('https://openlibrary.org/search.json?limit=8&fields=title,author_name,number_of_pages_median,cover_i,first_publish_year&q=' + encodeURIComponent(q));
+  if (!r.ok) throw new Error('ol ' + r.status);
+  const j = await r.json();
+  return (j.docs || []).map((d) => ({ title: d.title || '', author: (d.author_name || [])[0] || '', pages: d.number_of_pages_median || 0, year: d.first_publish_year || '', cover: d.cover_i ? olCover(d.cover_i) : '' }));
+}
+async function searchGoogle(q) {
+  const r = await fetch('https://www.googleapis.com/books/v1/volumes?maxResults=8&printType=books&q=' + encodeURIComponent(q));
+  if (!r.ok) throw new Error('gb ' + r.status);
+  const j = await r.json();
+  return (j.items || []).map((it) => { const v = it.volumeInfo || {}; const t = (v.imageLinks && (v.imageLinks.thumbnail || v.imageLinks.smallThumbnail)) || '';
+    return { title: [v.title, v.subtitle].filter(Boolean).join(': ').slice(0, 140), author: (v.authors || [])[0] || '', pages: v.pageCount || 0, year: (v.publishedDate || '').slice(0, 4), cover: t ? t.replace(/^http:/, 'https:').replace('&edge=curl', '') : '' }; });
+}
+async function runSearch(q) {
+  const box = document.getElementById('book-results'); if (!box) return;
+  q = q.trim();
+  if (q.length < 2) { box.innerHTML = ''; lastResults = []; return; }
+  if (!navigator.onLine) { box.innerHTML = '<p class="muted" style="font-size:13px">Search needs the internet. You can still type the book in below.</p>'; return; }
+  const seq = ++searchSeq;
+  box.innerHTML = '<p class="muted" style="font-size:13px">Searching…</p>';
+  let res = [];
+  try { res = await searchOpenLibrary(q); } catch (e) {}
+  if (!res.some((x) => x.cover)) { try { const g = await searchGoogle(q); res = g.length ? g : res; } catch (e) {} }
+  if (seq !== searchSeq) return;
+  lastResults = res.filter((x) => x.title).slice(0, 8);
+  box.innerHTML = lastResults.length ? lastResults.map((x, i) => `<button type="button" class="result" data-act="pick-result" data-i="${i}">
+      ${safeCover(x.cover) ? `<img src="${esc(x.cover)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;noimg&quot;></span>'">` : '<span class="noimg"></span>'}
+      <span class="tt"><b>${esc(x.title)}</b><span>${esc([x.author, x.year, x.pages ? x.pages + ' pages' : ''].filter(Boolean).join(' · '))}</span></span></button>`).join('')
+    : '<p class="muted" style="font-size:13px">No matches. Try fewer words, or type it in below.</p>';
+}
+function pickResult(i) {
+  const x = lastResults[i]; if (!x) return;
+  const f = document.querySelector('form[data-form=book]'); if (!f) return;
+  f.title.value = x.title; f.author.value = x.author; if (x.pages) f.pages.value = x.pages;
+  U.sheet.cover = safeCover(x.cover);
+  document.getElementById('book-picked').innerHTML = pickedHtml(U.sheet.cover);
+  document.getElementById('book-results').innerHTML = '';
+  toast(x.cover ? 'Got it, cover and all' : 'Got it (no cover found)');
+}
+document.addEventListener('input', (e) => { if (e.target.id === 'book-q') { clearTimeout(searchTimer); const v = e.target.value; searchTimer = setTimeout(() => runSearch(v), 450); } });
+document.addEventListener('keydown', (e) => { if (e.target.id === 'book-q' && e.key === 'Enter') { e.preventDefault(); clearTimeout(searchTimer); runSearch(e.target.value); } });
 
 function sheetBody(s) {
   if (s.type === 'book') {
     const b = s.id ? (S[s.list].find((x) => x.id === s.id) || {}) : {};
     const editing = !!s.id;
     return `<h2 id="sheet-title">${editing ? 'Edit book' : s.list === 'reading' ? 'Add a book' : 'Add to To Be Read'}</h2>
+    <div class="search">
+      <label class="lab" for="book-q">${editing ? 'Find the cover or details' : 'Search for a book'}</label>
+      <input id="book-q" class="field" type="search" enterkeyhint="search" autocomplete="off" placeholder="Title or author" value="${editing ? esc(b.title || '') : ''}">
+      <div id="book-results" class="results" aria-live="polite"></div>
+    </div>
+    <div id="book-picked" class="picked">${pickedHtml(s.cover !== undefined ? s.cover : b.cover)}</div>
     <form data-form="book" class="card" style="border:0;padding:0" novalidate>
+      <p class="muted" style="font-size:13px;margin:0">${editing ? 'Or edit by hand:' : 'Or type it in yourself:'}</p>
       <label class="lab">Title<input class="field" name="title" required value="${esc(b.title || '')}" autocomplete="off" placeholder="The book's title"></label>
       <label class="lab">Author<input class="field" name="author" value="${esc(b.author || '')}" autocomplete="off" placeholder="Optional"></label>
       <div class="two">
@@ -470,6 +527,8 @@ document.addEventListener('click', async (e) => {
     case 'close': closeSheet(); break;
     case 'add': openSheet('book', { list: el.dataset.list, focus: true }); break;
     case 'edit': openSheet('book', { list: el.dataset.list, id }); break;
+    case 'pick-result': pickResult(Number(el.dataset.i)); break;
+    case 'clear-cover': U.sheet.cover = ''; document.getElementById('book-picked').innerHTML = ''; break;
     case 'del-book': {
       const s = U.sheet;
       if (U.armDelete !== s.id) { U.armDelete = s.id; el.textContent = 'Tap again to delete'; return; }
@@ -477,7 +536,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'move-tbr': {
       const s = U.sheet; const b = S.reading.find((x) => x.id === s.id); if (!b) return;
-      S.reading = S.reading.filter((x) => x.id !== b.id); S.tbr.unshift({ id: b.id, title: b.title, author: b.author, pages: b.pages, c: b.c });
+      S.reading = S.reading.filter((x) => x.id !== b.id); S.tbr.unshift({ id: b.id, title: b.title, author: b.author, pages: b.pages, c: b.c, cover: b.cover || '' });
       closeSheet(); save(); toast('Moved back to To Be Read'); break;
     }
     case 'pick-tbr': U.selT = id; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); break;
@@ -542,7 +601,7 @@ document.addEventListener('submit', async (e) => {
     if (!d.title.trim()) { toast('Add the book title'); $('#rv-title').focus(); return; }
     if (!d.stars) { toast('Tap the hearts to rate it'); return; }
     const src = S.reading.find((b) => b.id === d.fromId) || [...S.reading, ...S.tbr].find((b) => b.title.toLowerCase() === d.title.trim().toLowerCase());
-    const r = { id: uid(), title: d.title.trim(), stars: d.stars, text: d.text.trim(), date: todayKey(), c: src ? src.c : nextColor() };
+    const r = { id: uid(), title: d.title.trim(), stars: d.stars, text: d.text.trim(), date: todayKey(), c: src ? src.c : nextColor(), cover: src ? src.cover || '' : '' };
     S.reviews.unshift(r);
     if (src) { S.reading = S.reading.filter((b) => b.id !== src.id); S.tbr = S.tbr.filter((b) => b.id !== src.id); }
     U.draft = null; U.selV = r.id; save(); toast('Pinned to your wall!');
@@ -557,9 +616,9 @@ document.addEventListener('submit', async (e) => {
     if (pages) read = Math.min(read, pages);
     if (s.id) {
       const b = S[s.list].find((x) => x.id === s.id);
-      Object.assign(b, { title, author, pages }); if (s.list === 'reading') { if (b.read !== read) b.savedAt = Date.now(); b.read = read; }
+      Object.assign(b, { title, author, pages }); if (s.cover !== undefined) b.cover = s.cover; if (s.list === 'reading') { if (b.read !== read) b.savedAt = Date.now(); b.read = read; }
     } else {
-      const b = { id: uid(), title, author, pages, c: nextColor() };
+      const b = { id: uid(), title, author, pages, c: nextColor(), cover: s.cover || '' };
       if (s.list === 'reading') { Object.assign(b, { read, savedAt: read ? Date.now() : null }); S.reading.unshift(b); U.selR = b.id; }
       else { S.tbr.unshift(b); U.selT = b.id; }
     }

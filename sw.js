@@ -1,5 +1,5 @@
 // Book Nook service worker: offline app shell + reminder notifications.
-const VERSION = 'bn-v1';
+const VERSION = 'bn-v2';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'vendor/supabase.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/badge-96.png'];
 
@@ -22,6 +22,14 @@ self.addEventListener('fetch', (e) => {
       const hit = await c.match(req);
       const net = fetch(req).then((r) => { if (r.ok || r.type === 'opaque') c.put(req, r.clone()); return r; }).catch(() => hit);
       return hit || net;
+    }));
+    return;
+  }
+  // Book covers: keep a copy so they show offline.
+  if (req.destination === 'image' && (url.hostname.endsWith('openlibrary.org') || url.hostname.endsWith('archive.org') || url.hostname === 'books.google.com')) {
+    e.respondWith(caches.open('bn-covers').then(async (c) => {
+      const hit = await c.match(req); if (hit) return hit;
+      const r = await fetch(req); if (r.ok || r.type === 'opaque') c.put(req, r.clone()); return r;
     }));
     return;
   }
