@@ -43,7 +43,7 @@ const isStandalone = () => window.matchMedia('(display-mode: standalone)').match
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 /* ---------- state ---------- */
-const blank = (name) => ({ v: 1, name: name || 'Reader', reading: [], tbr: [], reviews: [], readDays: [], skipDay: null, reminder: { time: '20:00', notify: false }, goal: 30, nextColor: 0, updatedAt: 0 });
+const blank = (name) => ({ v: 1, name: name || 'Reader', reading: [], tbr: [], reviews: [], read: [], readDays: [], skipDay: null, reminder: { time: '20:00', notify: false }, goal: 30, nextColor: 0, updatedAt: 0 });
 let S = null;            // saved data
 let user = null;         // supabase user or null
 let dataKey = 'bn:data:local';
@@ -53,7 +53,7 @@ function normalize(d, name) {
   const b = blank(name);
   const s = Object.assign(b, d || {});
   s.reminder = Object.assign({ time: '20:00', notify: false }, s.reminder || {});
-  ['reading','tbr','reviews','readDays'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+  ['reading','tbr','reviews','readDays','read'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
   return s;
 }
 function loadLocal() { try { return JSON.parse(lsGet(dataKey) || 'null'); } catch (e) { return null; } }
@@ -217,7 +217,8 @@ function readingView() {
   html += `<div class="between"><h2 class="h2">Now reading</h2>${S.reading.length > 1 ? '<span class="muted" style="font-size:13px">Tap a spine to switch</span>' : `<button class="link" data-act="add" data-list="reading">+ Add a book</button>`}</div>`;
   if (!b) {
     html += `<div class="empty"><p class="serif">Nothing on your nightstand yet</p><p>Add the book you're reading, or start one from your To Be Read shelf.</p>
-      <div class="two" style="width:100%"><button class="btn" data-act="add" data-list="reading">Add a book</button><button class="btn ghost" data-act="tab" data-tab="tbr">To Be Read</button></div></div>`;
+      <div class="two" style="width:100%"><button class="btn" data-act="add" data-list="reading">Add a book</button><button class="btn ghost" data-act="tab" data-tab="tbr">To Be Read</button></div>
+      <button class="link" data-act="scan">Or snap a photo of the books you own</button></div>`;
   } else {
     const pct = b.pages ? Math.min(100, Math.round(b.read / b.pages * 100)) : 0;
     const done = b.pages && b.read >= b.pages;
@@ -260,6 +261,14 @@ function reviewsView() {
     <textarea id="rv-text" class="field" rows="3" placeholder="What did you think?">${esc(d.text)}</textarea>
     <button class="btn block" type="submit">Pin it to the wall</button>
   </form>`;
+  if (S.read.length) {
+    html += `<div class="between" style="margin-top:8px"><h2 class="h2">Books I've read</h2><span class="chip">${S.read.length}</span></div>
+      <p class="muted" style="font-size:13px;margin-top:-10px">Tap one to pin a review for it.</p>`;
+    html += S.read.map((b) => `<div class="tbr"><button class="rowbtn" data-act="review-read" data-id="${esc(b.id)}">
+        ${safeCover(b.cover) ? `<img class="thumb" src="${esc(safeCover(b.cover))}" alt="" loading="lazy" onerror="this.remove()">` : `<span class="sp" aria-hidden="true" style="background:${cv(b.c)[0]}"></span>`}
+        <span class="tt"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</span></button>
+        <button class="link" data-act="del-read" data-id="${esc(b.id)}" style="font-size:12px">${U.armDelete === b.id ? 'Tap again' : 'Remove'}</button></div>`).join('');
+  }
   if (!S.reviews.length) html += `<div class="empty"><p class="serif">Your wall is waiting</p><p>Finish a book, give it some hearts and pin your thoughts here.</p></div>`;
   html += S.reviews.map((r, i) => `<article class="review" id="rv-${esc(r.id)}" style="background:${PAPERS[i % 3]};transform:rotate(${ROTS[i % 4]}deg);${r.id === U.selV ? 'box-shadow:0 0 0 3px #E83E7E,0 10px 22px rgba(156,28,74,.2)' : ''}">
       <div class="tape" aria-hidden="true" style="left:${30 + ((i * 97) % 160)}px;transform:rotate(${i % 2 ? 4 : -5}deg)"></div>
@@ -295,7 +304,7 @@ function tbrView() {
       <span class="tt"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</span>
       ${b.pages ? `<span class="pp">${b.pages} p.</span>` : ''}</button>`).join('');
   if (!S.tbr.length) html += `<div class="empty"><p class="serif">Your To Be Read shelf is empty</p><p>Time for a bookstore trip! Add the books you can't wait to start.</p></div>`;
-  html += `<button class="btn ghost block" data-act="add" data-list="tbr">+ Add to To Be Read</button>`;
+  html += `<div class="two"><button class="btn block" data-act="scan">${CAM} Scan my books</button><button class="btn ghost block" data-act="add" data-list="tbr">+ Add by name</button></div>`;
   return html;
 }
 
@@ -328,13 +337,152 @@ function renderSheet() {
   if (!s) { w.hidden = true; w.innerHTML = ''; return; }
   if (w.dataset.key === s.key && !w.hidden) return; // keep inputs while open
   w.dataset.key = s.key;
+  const fresh = w.hidden;
   w.hidden = false;
-  w.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab" aria-hidden="true"></div>${sheetBody(s)}</div>`;
+  w.innerHTML = `<div class="sheet${fresh ? ' anim' : ''}" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab" aria-hidden="true"></div>${sheetBody(s)}</div>`;
   const f = w.querySelector('input,select,textarea'); if (f && s.focus) setTimeout(() => f.focus(), 60);
   if (s.type === 'book' && s.id) { const b = S[s.list].find((x) => x.id === s.id); if (b && !b.cover && b.title) runSearch(b.title + ' ' + (b.author || '')); }
 }
 function openSheet(type, extra) { U.sheet = Object.assign({ type, key: type + ':' + uid() }, extra || {}); renderSheet(); }
 function closeSheet() { U.sheet = null; renderSheet(); }
+
+const CAM = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="4"/></svg>';
+function refreshSheet() { const w = $('#sheet'); w.dataset.key = ''; renderSheet(); }
+function scanBody() {
+  const sc = U.scan || { status: 'idle', items: [] };
+  const found = sc.items;
+  let h = `<h2 id="sheet-title">Scan my books</h2>`;
+  if (sc.status === 'working') {
+    return h + `${sc.preview ? `<img class="scan-prev" src="${sc.preview}" alt="Your photo">` : ''}<p class="ok" role="status"><span class="spin" aria-hidden="true"></span>${esc(sc.msg || 'Working…')}</p>
+      <p class="hint">This can take up to a minute on a phone. The first scan also downloads the text reader once.</p>`;
+  }
+  if (sc.status === 'idle' || !found.length) {
+    h += `${sc.status === 'done' ? `<p class="hint"><b>I couldn't make out any books in that photo.</b> Try a closer, brighter photo of one cover, or the barcode on the back.</p>` : ''}
+      <div class="two">
+        <label class="btn">${CAM} Take a photo<input type="file" accept="image/*" capture="environment" class="sr" data-scan-input></label>
+        <label class="btn ghost">Choose photos<input type="file" accept="image/*" multiple class="sr" data-scan-input></label>
+      </div>
+      <p class="hint"><b>Best results:</b> the barcode on the back of a book is read almost every time, and you can do a few books per photo. Front covers work well one or two at a time, close up and in good light. Spines on a shelf are hit and miss, so check the list before adding.</p>
+      <button type="button" class="link" data-act="scan-manual" style="align-self:center">Search by name instead</button>`;
+    return h;
+  }
+  const n = found.filter((x) => x.choice !== 'skip').length;
+  h += `<p class="muted" style="font-size:14px">I found ${found.length} book${found.length === 1 ? '' : 's'}. Mark each one, then add them.</p>
+    <div class="scan-list">${found.map((x, i) => `<div class="scan-item${x.choice === 'skip' ? ' off' : ''}">
+      ${safeCover(x.cover) ? `<img src="${esc(x.cover)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;noimg&quot;></span>'">` : '<span class="noimg"></span>'}
+      <div class="si"><b>${esc(x.title)}</b><span>${esc([x.author, x.pages ? x.pages + ' pages' : ''].filter(Boolean).join(' · '))}</span>${x.dup ? '<span class="dup">Already in your nook</span>' : ''}
+        <div class="seg small" role="group" aria-label="${esc(x.title)}">${[['read', 'Read'], ['unread', 'Not read'], ['skip', 'Skip']].map(([v, l]) => `<button type="button" data-act="scan-choice" data-i="${i}" data-v="${v}" aria-pressed="${x.choice === v}">${l}</button>`).join('')}</div>
+      </div></div>`).join('')}</div>
+    <p class="muted" style="font-size:13px">"Read" books go on your read shelf on the Reviews tab. "Not read" books go on To Be Read.</p>
+    <button class="btn block" data-act="scan-add"${n ? '' : ' disabled'}>Add ${n} book${n === 1 ? '' : 's'}</button>
+    <div class="two"><button class="btn ghost" data-act="scan-again">Scan another photo</button><button class="btn ghost" data-act="scan-manual">Missing one? Search</button></div>`;
+  return h;
+}
+const loaded = {};
+function loadScript(src) {
+  if (!loaded[src]) loaded[src] = new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = () => { delete loaded[src]; rej(new Error('load ' + src)); }; document.head.appendChild(el); });
+  return loaded[src];
+}
+function setScan(p) { Object.assign(U.scan, p); if (U.sheet && U.sheet.type === 'scan') refreshSheet(); }
+async function fileToCanvas(file, max) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch (e) { bmp = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(file); }); }
+  const w0 = bmp.width, h0 = bmp.height, k = Math.min(1, max / Math.max(w0, h0));
+  const c = document.createElement('canvas'); c.width = Math.round(w0 * k); c.height = Math.round(h0 * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c;
+}
+function rotated(src, deg) {
+  const c = document.createElement('canvas'); const sw = deg % 180 !== 0;
+  c.width = sw ? src.height : src.width; c.height = sw ? src.width : src.height;
+  const x = c.getContext('2d'); x.translate(c.width / 2, c.height / 2); x.rotate(deg * Math.PI / 180); x.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+async function findIsbns(canvas) {
+  await loadScript('vendor/zxing/zxing-reader.js');
+  if (!findIsbns.ready) { window.ZXingWASM.prepareZXingModule({ overrides: { locateFile: (path, prefix) => path.endsWith('.wasm') ? new URL('vendor/zxing/' + path, location.href).href : prefix + path } }); findIsbns.ready = true; }
+  const img = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+  const res = await window.ZXingWASM.readBarcodes(img, { formats: ['EAN13'], tryHarder: true, tryRotate: true, maxNumberOfSymbols: 20 });
+  return [...new Set(res.map((r) => r.text).filter((t) => /^97[89]\d{10}$/.test(t)))];
+}
+let ocrWorker = null;
+async function ocrLines(canvas) {
+  await loadScript('vendor/tesseract/tesseract.min.js');
+  if (!ocrWorker) ocrWorker = await window.Tesseract.createWorker('eng', 1, { workerPath: new URL('vendor/tesseract/worker.min.js', location.href).href });
+  const { data } = await ocrWorker.recognize(canvas);
+  return (data.text || '').split('\n');
+}
+const NOISE = /(bestsell|new york times|a novel|author of|#1|international|edition|copyright|isbn|www\.|\.com|praise for|winner of|now a major|series|book \d|volume)/i;
+function cleanLines(lines) {
+  return [...new Set(lines.map((l) => l.replace(/[^A-Za-z0-9'&:,.\- ]+/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((l) => l.length >= 4 && l.length <= 60 && !NOISE.test(l) && (l.match(/[A-Za-z]/g) || []).length / l.length > 0.7 && /[A-Za-z]{3,}/.test(l)))];
+}
+const words = (t) => (t.toLowerCase().match(/[a-z0-9']{3,}/g) || []).filter((w) => !['the', 'and', 'for', 'with', 'from'].includes(w));
+async function lookupIsbn(isbn) {
+  const r = await fetch('https://openlibrary.org/search.json?limit=1&fields=title,author_name,number_of_pages_median,cover_i&q=isbn:' + isbn);
+  const d = ((await r.json()).docs || [])[0];
+  if (d) return { title: d.title, author: (d.author_name || [])[0] || '', pages: d.number_of_pages_median || 0, cover: d.cover_i ? olCover(d.cover_i) : `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg?default=false` };
+  try { const g = await searchGoogle('isbn:' + isbn); if (g[0]) return g[0]; } catch (e) {}
+  return null;
+}
+async function lookupText(q, allText) {
+  let res = [];
+  try { res = await searchOpenLibrary(q); } catch (e) { return null; }
+  const qw = new Set(words(q)), all = new Set(words(allText));
+  for (const x of res.slice(0, 5)) {
+    const tw = words(x.title); if (!tw.length) continue;
+    const hit = tw.filter((w) => qw.has(w) || all.has(w)).length / tw.length;
+    const authorSeen = x.author && words(x.author).some((w) => all.has(w));
+    if (hit >= 0.6 || (hit >= 0.4 && authorSeen)) return x;
+  }
+  return null;
+}
+async function pool(items, n, fn) { const out = []; let i = 0; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } })); return out; }
+async function scanFiles(files) {
+  if (!files.length) return;
+  if (!navigator.onLine) { toast('Scanning needs the internet'); return; }
+  const found = U.scan.items.slice();
+  const have = new Set([...S.reading, ...S.tbr, ...S.read, ...S.reviews].map((b) => b.title.toLowerCase()));
+  const addFound = (x) => { if (!x || !x.title) return; const k = x.title.toLowerCase(); if (found.some((f) => f.title.toLowerCase() === k)) return; found.push(Object.assign({}, x, { cover: safeCover(x.cover), dup: have.has(k), choice: have.has(k) ? 'skip' : 'unread' })); };
+  try {
+    for (let fi = 0; fi < files.length; fi++) {
+      const tag = files.length > 1 ? ` (photo ${fi + 1} of ${files.length})` : '';
+      const canvas = await fileToCanvas(files[fi], 1800);
+      setScan({ status: 'working', preview: canvas.toDataURL('image/jpeg', 0.6), msg: 'Looking for barcodes' + tag + '…' });
+      let isbns = [];
+      try { isbns = await findIsbns(canvas); } catch (e) { console.warn('barcode', e); }
+      if (isbns.length) {
+        setScan({ msg: `Found ${isbns.length} barcode${isbns.length > 1 ? 's' : ''}, looking ${isbns.length > 1 ? 'them' : 'it'} up${tag}…` });
+        (await pool(isbns, 3, (i) => lookupIsbn(i).catch(() => null))).forEach(addFound);
+        continue;
+      }
+      setScan({ msg: 'Reading the covers' + tag + '…' });
+      const small = canvas.width > 1400 || canvas.height > 1400 ? await fileToCanvas(files[fi], 1400) : canvas;
+      let lines = cleanLines(await ocrLines(small));
+      if (lines.length < 2) { setScan({ msg: 'Turning the photo to read the spines' + tag + '…' }); lines = lines.concat(cleanLines(await ocrLines(rotated(small, 90))), cleanLines(await ocrLines(rotated(small, 270)))); }
+      const allText = lines.join(' ');
+      const queries = [];
+      lines.forEach((l, i) => { queries.push(l); if (lines[i + 1]) queries.push(l + ' ' + lines[i + 1]); });
+      const qs = [...new Set(queries)].slice(0, 14);
+      setScan({ msg: `Matching ${qs.length} bits of text to books${tag}…` });
+      (await pool(qs, 3, (q) => lookupText(q, allText).catch(() => null))).forEach(addFound);
+    }
+  } catch (e) { console.warn('scan', e); toast("Something went wrong reading that photo"); }
+  setScan({ status: 'done', items: found, preview: null });
+}
+function addScanned() {
+  let r = 0, t = 0;
+  U.scan.items.forEach((x) => {
+    if (x.choice === 'skip') return;
+    const b = { id: uid(), title: x.title, author: x.author || '', pages: x.pages || 0, cover: safeCover(x.cover), c: nextColor() };
+    if (x.choice === 'read') { b.addedAt = todayKey(); S.read.unshift(b); r++; } else { S.tbr.unshift(b); t++; }
+  });
+  U.scan = null; closeSheet(); save();
+  toast([r ? `${r} on your read shelf` : '', t ? `${t} on To Be Read` : ''].filter(Boolean).join(', ') || 'Nothing added');
+  if (t && !r) U.tab = 'tbr'; else if (r && !t) U.tab = 'reviews'; render();
+}
+document.addEventListener('change', (e) => { if (e.target.matches('[data-scan-input]')) { const f = [...e.target.files].slice(0, 6); e.target.value = ''; scanFiles(f); } });
 
 function pickedHtml(cover) {
   const u = safeCover(cover);
@@ -385,10 +533,12 @@ document.addEventListener('input', (e) => { if (e.target.id === 'book-q') { clea
 document.addEventListener('keydown', (e) => { if (e.target.id === 'book-q' && e.key === 'Enter') { e.preventDefault(); clearTimeout(searchTimer); runSearch(e.target.value); } });
 
 function sheetBody(s) {
+  if (s.type === 'scan') return scanBody();
   if (s.type === 'book') {
     const b = s.id ? (S[s.list].find((x) => x.id === s.id) || {}) : {};
     const editing = !!s.id;
     return `<h2 id="sheet-title">${editing ? 'Edit book' : s.list === 'reading' ? 'Add a book' : 'Add to To Be Read'}</h2>
+    ${editing ? '' : `<button type="button" class="btn ghost block" data-act="scan">${CAM} Take a photo of my books instead</button>`}
     <div class="search">
       <label class="lab" for="book-q">${editing ? 'Find the cover or details' : 'Search for a book'}</label>
       <input id="book-q" class="field" type="search" enterkeyhint="search" autocomplete="off" placeholder="Title or author" value="${editing ? esc(b.title || '') : ''}">
@@ -511,7 +661,7 @@ document.addEventListener('click', async (e) => {
   if (wrap && e.target === wrap) { closeSheet(); return; }
   const el = e.target.closest('[data-act]'); if (!el) return;
   const act = el.dataset.act, id = el.dataset.id;
-  if (act !== 'del-review' && act !== 'del-book' && act !== 'erase') U.armDelete = null;
+  if (act !== 'del-review' && act !== 'del-book' && act !== 'erase' && act !== 'del-read') U.armDelete = null;
   switch (act) {
     case 'tab': U.tab = el.dataset.tab; U.justSaved = false; render(); window.scrollTo({ top: 0 }); break;
     case 'spine':
@@ -528,6 +678,15 @@ document.addEventListener('click', async (e) => {
     case 'add': openSheet('book', { list: el.dataset.list, focus: true }); break;
     case 'edit': openSheet('book', { list: el.dataset.list, id }); break;
     case 'pick-result': pickResult(Number(el.dataset.i)); break;
+    case 'scan': U.scan = { status: 'idle', items: [] }; openSheet('scan'); break;
+    case 'scan-choice': { const it = U.scan.items[Number(el.dataset.i)]; if (it) { it.choice = el.dataset.v; refreshSheet(); } break; }
+    case 'scan-again': U.scan = { status: 'idle', items: U.scan.items }; refreshSheet(); break;
+    case 'scan-add': addScanned(); break;
+    case 'scan-manual': openSheet('book', { list: 'tbr', focus: true }); break;
+    case 'review-read': { const b = S.read.find((x) => x.id === id); if (!b) return; U.draft = { title: b.title, stars: 0, text: '', fromId: b.id }; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); break; }
+    case 'del-read':
+      if (U.armDelete !== id) { U.armDelete = id; el.textContent = 'Tap again'; return; }
+      S.read = S.read.filter((b) => b.id !== id); U.armDelete = null; save(); break;
     case 'clear-cover': U.sheet.cover = ''; document.getElementById('book-picked').innerHTML = ''; break;
     case 'del-book': {
       const s = U.sheet;
@@ -600,10 +759,10 @@ document.addEventListener('submit', async (e) => {
     keepDraft(); const d = U.draft;
     if (!d.title.trim()) { toast('Add the book title'); $('#rv-title').focus(); return; }
     if (!d.stars) { toast('Tap the hearts to rate it'); return; }
-    const src = S.reading.find((b) => b.id === d.fromId) || [...S.reading, ...S.tbr].find((b) => b.title.toLowerCase() === d.title.trim().toLowerCase());
+    const src = [...S.reading, ...S.read].find((b) => b.id === d.fromId) || [...S.reading, ...S.tbr, ...S.read].find((b) => b.title.toLowerCase() === d.title.trim().toLowerCase());
     const r = { id: uid(), title: d.title.trim(), stars: d.stars, text: d.text.trim(), date: todayKey(), c: src ? src.c : nextColor(), cover: src ? src.cover || '' : '' };
     S.reviews.unshift(r);
-    if (src) { S.reading = S.reading.filter((b) => b.id !== src.id); S.tbr = S.tbr.filter((b) => b.id !== src.id); }
+    if (src) { S.reading = S.reading.filter((b) => b.id !== src.id); S.tbr = S.tbr.filter((b) => b.id !== src.id); S.read = S.read.filter((b) => b.id !== src.id); }
     U.draft = null; U.selV = r.id; save(); toast('Pinned to your wall!');
     return;
   }

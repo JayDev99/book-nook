@@ -1,5 +1,5 @@
 // Book Nook service worker: offline app shell + reminder notifications.
-const VERSION = 'bn-v2';
+const VERSION = 'bn-v3';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'vendor/supabase.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/badge-96.png'];
 
