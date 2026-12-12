@@ -54,6 +54,7 @@ function normalize(d, name) {
   const s = Object.assign(b, d || {});
   s.reminder = Object.assign({ time: '20:00', notify: false }, s.reminder || {});
   ['reading','tbr','reviews','readDays','read'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+  s.reviews.forEach((r) => { if (r.title && !s.read.some((b) => b.title.toLowerCase() === r.title.toLowerCase())) s.read.push({ id: 'r-' + r.id, title: r.title, author: '', pages: 0, cover: r.cover || '', c: r.c, addedAt: r.date }); });
   return s;
 }
 function loadLocal() { try { return JSON.parse(lsGet(dataKey) || 'null'); } catch (e) { return null; } }
@@ -151,7 +152,7 @@ function render() {
 }
 
 function renderShelf() {
-  const list = U.tab === 'reading' ? S.reading : U.tab === 'reviews' ? S.reviews : S.tbr;
+  const list = U.tab === 'reading' ? S.reading : U.tab === 'reviews' ? S.reviews : U.tab === 'read' ? S.read : S.tbr;
   const sel = U.tab === 'reading' ? curReading()?.id : U.tab === 'reviews' ? U.selV : curTbr()?.id;
   const max = Math.max(3, Math.min(9, Math.floor((Math.min(window.innerWidth, 520) - 170) / 35)));
   const spines = list.slice(0, max).map((b, i) => {
@@ -261,14 +262,6 @@ function reviewsView() {
     <textarea id="rv-text" class="field" rows="3" placeholder="What did you think?">${esc(d.text)}</textarea>
     <button class="btn block" type="submit">Pin it to the wall</button>
   </form>`;
-  if (S.read.length) {
-    html += `<div class="between" style="margin-top:8px"><h2 class="h2">Books I've read</h2><span class="chip">${S.read.length}</span></div>
-      <p class="muted" style="font-size:13px;margin-top:-10px">Tap one to pin a review for it.</p>`;
-    html += S.read.map((b) => `<div class="tbr"><button class="rowbtn" data-act="review-read" data-id="${esc(b.id)}">
-        ${safeCover(b.cover) ? `<img class="thumb" src="${esc(safeCover(b.cover))}" alt="" loading="lazy" onerror="this.remove()">` : `<span class="sp" aria-hidden="true" style="background:${cv(b.c)[0]}"></span>`}
-        <span class="tt"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</span></button>
-        <button class="link" data-act="del-read" data-id="${esc(b.id)}" style="font-size:12px">${U.armDelete === b.id ? 'Tap again' : 'Remove'}</button></div>`).join('');
-  }
   if (!S.reviews.length) html += `<div class="empty"><p class="serif">Your wall is waiting</p><p>Finish a book, give it some hearts and pin your thoughts here.</p></div>`;
   html += S.reviews.map((r, i) => `<article class="review" id="rv-${esc(r.id)}" style="background:${PAPERS[i % 3]};transform:rotate(${ROTS[i % 4]}deg);${r.id === U.selV ? 'box-shadow:0 0 0 3px #E83E7E,0 10px 22px rgba(156,28,74,.2)' : ''}">
       <div class="tape" aria-hidden="true" style="left:${30 + ((i * 97) % 160)}px;transform:rotate(${i % 2 ? 4 : -5}deg)"></div>
@@ -299,7 +292,9 @@ function tbrView() {
       </div>
     </article>`;
   }
-  html += S.tbr.map((b) => `<button class="tbr${p && b.id === p.id ? ' sel' : ''}" data-act="pick-tbr" data-id="${esc(b.id)}" aria-pressed="${p && b.id === p.id}">
+  const rest = S.tbr.filter((b) => !p || b.id !== p.id);
+  if (rest.length) html += `<h3 class="sub-h">Also on the shelf</h3>`;
+  html += rest.map((b) => `<button class="tbr" data-act="pick-tbr" data-id="${esc(b.id)}">
       ${safeCover(b.cover) ? `<img class="thumb" src="${esc(safeCover(b.cover))}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;sp&quot; aria-hidden=&quot;true&quot;></span>'">` : `<span class="sp" aria-hidden="true" style="background:${cv(b.c)[0]}"></span>`}
       <span class="tt"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</span>
       ${b.pages ? `<span class="pp">${b.pages} p.</span>` : ''}</button>`).join('');
@@ -315,18 +310,33 @@ function installBanner() {
   return '';
 }
 
+function readView() {
+  const revOf = (t) => S.reviews.find((r) => r.title.toLowerCase() === t.toLowerCase());
+  let html = `<div class="between"><h2 class="h2">Books I've read</h2><span class="chip">${S.read.length} read</span></div>
+    <div class="two"><button class="btn block" data-act="add" data-list="read">+ Add a book</button><button class="btn ghost block" data-act="scan">${CAM} Scan</button></div>`;
+  if (!S.read.length) return html + `<div class="empty"><p class="serif">Nothing here yet</p><p>Add the books you've already finished, or snap a photo of them. Books you finish in Book Nook land here too.</p></div>`;
+  html += S.read.map((b) => { const r = revOf(b.title);
+    return `<div class="tbr"><button class="rowbtn" data-act="edit" data-list="read" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.title)}">
+      ${safeCover(b.cover) ? `<img class="thumb" src="${esc(safeCover(b.cover))}" alt="" loading="lazy" onerror="this.remove()">` : `<span class="sp" aria-hidden="true" style="background:${cv(b.c)[0]}"></span>`}
+      <span class="tt"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</span></button>
+      ${r ? `<button class="mini-hearts" data-act="see-review" data-id="${esc(r.id)}" aria-label="${r.stars} out of 5 hearts, see review">${[1,2,3,4,5].map((n) => svgHeart(13, n <= r.stars ? '#E83E7E' : '#F9C9DB')).join('')}</button>`
+        : `<button class="link" data-act="review-read" data-id="${esc(b.id)}" style="font-size:13px;white-space:nowrap">Review it</button>`}</div>`; }).join('');
+  return html;
+}
+
 function renderMain() {
   const m = $('#main');
-  m.innerHTML = U.tab === 'reading' ? readingView() : U.tab === 'reviews' ? reviewsView() : tbrView();
+  m.innerHTML = U.tab === 'reading' ? readingView() : U.tab === 'reviews' ? reviewsView() : U.tab === 'read' ? readView() : tbrView();
 }
 
 function renderNav() {
   const icons = {
     reading: '<path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"/>',
     reviews: `<path d="${HEART}"/>`,
-    tbr: `<path d="${RIBBON}"/>`
+    tbr: `<path d="${RIBBON}"/>`,
+    read: '<path d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d="M8 11l2.5 2.5L15 9"/>'
   };
-  $('#nav').innerHTML = [['reading','Reading'],['reviews','Reviews'],['tbr','To Be Read']].map(([id, label]) =>
+  $('#nav').innerHTML = [['reading','Reading'],['tbr','To Be Read'],['read','Read'],['reviews','Reviews']].map(([id, label]) =>
     `<button data-act="tab" data-tab="${id}"${U.tab === id ? ' aria-current="page"' : ''}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icons[id]}</svg><span>${label}</span></button>`).join('');
 }
 
@@ -373,7 +383,7 @@ function scanBody() {
       <div class="si"><b>${esc(x.title)}</b><span>${esc([x.author, x.pages ? x.pages + ' pages' : ''].filter(Boolean).join(' · '))}</span>${x.dup ? '<span class="dup">Already in your nook</span>' : ''}
         <div class="seg small" role="group" aria-label="${esc(x.title)}">${[['read', 'Read'], ['unread', 'Not read'], ['skip', 'Skip']].map(([v, l]) => `<button type="button" data-act="scan-choice" data-i="${i}" data-v="${v}" aria-pressed="${x.choice === v}">${l}</button>`).join('')}</div>
       </div></div>`).join('')}</div>
-    <p class="muted" style="font-size:13px">"Read" books go on your read shelf on the Reviews tab. "Not read" books go on To Be Read.</p>
+    <p class="muted" style="font-size:13px">"Read" books go on your Read tab. "Not read" books go on To Be Read.</p>
     <button class="btn block" data-act="scan-add"${n ? '' : ' disabled'}>Add ${n} book${n === 1 ? '' : 's'}</button>
     <div class="two"><button class="btn ghost" data-act="scan-again">Scan another photo</button><button class="btn ghost" data-act="scan-manual">Missing one? Search</button></div>`;
   return h;
@@ -479,8 +489,8 @@ function addScanned() {
     if (x.choice === 'read') { b.addedAt = todayKey(); S.read.unshift(b); r++; } else { S.tbr.unshift(b); t++; }
   });
   U.scan = null; closeSheet(); save();
-  toast([r ? `${r} on your read shelf` : '', t ? `${t} on To Be Read` : ''].filter(Boolean).join(', ') || 'Nothing added');
-  if (t && !r) U.tab = 'tbr'; else if (r && !t) U.tab = 'reviews'; render();
+  toast([r ? `${r} on your Read shelf` : '', t ? `${t} on To Be Read` : ''].filter(Boolean).join(', ') || 'Nothing added');
+  if (t && !r) U.tab = 'tbr'; else if (r && !t) U.tab = 'read'; render();
 }
 document.addEventListener('change', (e) => { if (e.target.matches('[data-scan-input]')) { const f = [...e.target.files].slice(0, 6); e.target.value = ''; scanFiles(f); } });
 
@@ -537,7 +547,7 @@ function sheetBody(s) {
   if (s.type === 'book') {
     const b = s.id ? (S[s.list].find((x) => x.id === s.id) || {}) : {};
     const editing = !!s.id;
-    return `<h2 id="sheet-title">${editing ? 'Edit book' : s.list === 'reading' ? 'Add a book' : 'Add to To Be Read'}</h2>
+    return `<h2 id="sheet-title">${editing ? 'Edit book' : s.list === 'reading' ? 'Add a book' : s.list === 'read' ? "Add a book I've read" : 'Add to To Be Read'}</h2>
     ${editing ? '' : `<button type="button" class="btn ghost block" data-act="scan">${CAM} Take a photo of my books instead</button>`}
     <div class="search">
       <label class="lab" for="book-q">${editing ? 'Find the cover or details' : 'Search for a book'}</label>
@@ -555,6 +565,8 @@ function sheetBody(s) {
       </div>
       <p class="err" data-err hidden></p>
       <button class="btn block" type="submit">${editing ? 'Save changes' : 'Add to shelf'}</button>
+      ${editing && s.list !== 'read' ? `<button type="button" class="btn dark block" data-act="mark-read">${s.list === 'reading' ? 'I finished it' : "I've already read it"}</button>` : ''}
+      ${editing && s.list === 'read' ? `<button type="button" class="btn ghost block" data-act="read-to-tbr">Move to To Be Read</button>` : ''}
       ${editing ? `<div class="two">${s.list === 'reading' ? '<button type="button" class="btn ghost" data-act="move-tbr">Back to To Be Read</button>' : ''}<button type="button" class="btn danger" data-act="del-book">${U.armDelete === s.id ? 'Tap again to delete' : 'Delete book'}</button></div>` : ''}
       <button type="button" class="link" data-act="close" style="align-self:center">Cancel</button>
     </form>`;
@@ -667,6 +679,7 @@ document.addEventListener('click', async (e) => {
     case 'spine':
       if (U.tab === 'reading') { U.selR = id; U.justSaved = false; }
       else if (U.tab === 'tbr') U.selT = id;
+      else if (U.tab === 'read') { openSheet('book', { list: 'read', id }); return; }
       else { U.selV = id; render(); const r = document.getElementById('rv-' + id); if (r) r.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
       render(); break;
     case 'yes': markRead(true); save(); toast('Yay! Another heart for your streak'); break;
@@ -678,12 +691,24 @@ document.addEventListener('click', async (e) => {
     case 'add': openSheet('book', { list: el.dataset.list, focus: true }); break;
     case 'edit': openSheet('book', { list: el.dataset.list, id }); break;
     case 'pick-result': pickResult(Number(el.dataset.i)); break;
+    case 'mark-read': {
+      const s2 = U.sheet; const b = S[s2.list].find((x) => x.id === s2.id); if (!b) return;
+      S[s2.list] = S[s2.list].filter((x) => x.id !== b.id);
+      S.read.unshift({ id: b.id, title: b.title, author: b.author || '', pages: b.pages || 0, cover: b.cover || '', c: b.c, addedAt: todayKey() });
+      closeSheet(); U.tab = 'read'; save(); toast('Moved to your Read shelf'); window.scrollTo({ top: 0 }); break;
+    }
+    case 'read-to-tbr': {
+      const s2 = U.sheet; const b = S.read.find((x) => x.id === s2.id); if (!b) return;
+      S.read = S.read.filter((x) => x.id !== b.id); S.tbr.unshift({ id: b.id, title: b.title, author: b.author, pages: b.pages, cover: b.cover || '', c: b.c });
+      closeSheet(); save(); toast('Moved to To Be Read'); break;
+    }
+    case 'see-review': U.selV = id; U.tab = 'reviews'; render(); setTimeout(() => { const r = document.getElementById('rv-' + id); if (r) r.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 50); break;
     case 'scan': U.scan = { status: 'idle', items: [] }; openSheet('scan'); break;
     case 'scan-choice': { const it = U.scan.items[Number(el.dataset.i)]; if (it) { it.choice = el.dataset.v; refreshSheet(); } break; }
     case 'scan-again': U.scan = { status: 'idle', items: U.scan.items }; refreshSheet(); break;
     case 'scan-add': addScanned(); break;
     case 'scan-manual': openSheet('book', { list: 'tbr', focus: true }); break;
-    case 'review-read': { const b = S.read.find((x) => x.id === id); if (!b) return; U.draft = { title: b.title, stars: 0, text: '', fromId: b.id }; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); break; }
+    case 'review-read': { const b = S.read.find((x) => x.id === id); if (!b) return; U.draft = { title: b.title, stars: 0, text: '', fromId: b.id }; U.tab = 'reviews'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); break; }
     case 'del-read':
       if (U.armDelete !== id) { U.armDelete = id; el.textContent = 'Tap again'; return; }
       S.read = S.read.filter((b) => b.id !== id); U.armDelete = null; save(); break;
@@ -762,7 +787,8 @@ document.addEventListener('submit', async (e) => {
     const src = [...S.reading, ...S.read].find((b) => b.id === d.fromId) || [...S.reading, ...S.tbr, ...S.read].find((b) => b.title.toLowerCase() === d.title.trim().toLowerCase());
     const r = { id: uid(), title: d.title.trim(), stars: d.stars, text: d.text.trim(), date: todayKey(), c: src ? src.c : nextColor(), cover: src ? src.cover || '' : '' };
     S.reviews.unshift(r);
-    if (src) { S.reading = S.reading.filter((b) => b.id !== src.id); S.tbr = S.tbr.filter((b) => b.id !== src.id); S.read = S.read.filter((b) => b.id !== src.id); }
+    if (src) { S.reading = S.reading.filter((b) => b.id !== src.id); S.tbr = S.tbr.filter((b) => b.id !== src.id); }
+    if (!S.read.some((b) => (src && b.id === src.id) || b.title.toLowerCase() === r.title.toLowerCase())) S.read.unshift({ id: src ? src.id : uid(), title: r.title, author: src ? src.author || '' : '', pages: src ? src.pages || 0 : 0, cover: r.cover || '', c: r.c, addedAt: todayKey() });
     U.draft = null; U.selV = r.id; save(); toast('Pinned to your wall!');
     return;
   }
@@ -779,6 +805,7 @@ document.addEventListener('submit', async (e) => {
     } else {
       const b = { id: uid(), title, author, pages, c: nextColor(), cover: s.cover || '' };
       if (s.list === 'reading') { Object.assign(b, { read, savedAt: read ? Date.now() : null }); S.reading.unshift(b); U.selR = b.id; }
+      else if (s.list === 'read') { b.addedAt = todayKey(); S.read.unshift(b); }
       else { S.tbr.unshift(b); U.selT = b.id; }
     }
     closeSheet(); U.justSaved = false; save(); toast(s.id ? 'Saved' : 'Added to your shelf');
