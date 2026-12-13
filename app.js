@@ -43,17 +43,17 @@ const isStandalone = () => window.matchMedia('(display-mode: standalone)').match
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 /* ---------- state ---------- */
-const blank = (name) => ({ v: 1, name: name || 'Reader', reading: [], tbr: [], reviews: [], read: [], readDays: [], skipDay: null, reminder: { time: '20:00', notify: false }, goal: 30, nextColor: 0, updatedAt: 0 });
+const blank = (name) => ({ v: 1, name: name || 'Reader', reading: [], tbr: [], reviews: [], read: [], wish: [], upcoming: [], readDays: [], skipDay: null, reminder: { time: '20:00', notify: false }, goal: 30, nextColor: 0, updatedAt: 0 });
 let S = null;            // saved data
 let user = null;         // supabase user or null
 let dataKey = 'bn:data:local';
-const U = { tab: 'reading', selR: null, selT: null, selV: null, justSaved: false, sheet: null, authMode: 'in', armDelete: null };
+const U = { sub: 'tbr', tab: 'reading', selR: null, selT: null, selV: null, justSaved: false, sheet: null, authMode: 'in', armDelete: null };
 
 function normalize(d, name) {
   const b = blank(name);
   const s = Object.assign(b, d || {});
   s.reminder = Object.assign({ time: '20:00', notify: false }, s.reminder || {});
-  ['reading','tbr','reviews','readDays','read'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+  ['reading','tbr','reviews','readDays','read','wish','upcoming'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
   s.reviews.forEach((r) => { if (r.title && !s.read.some((b) => b.title.toLowerCase() === r.title.toLowerCase())) s.read.push({ id: 'r-' + r.id, title: r.title, author: '', pages: 0, cover: r.cover || '', c: r.c, addedAt: r.date }); });
   return s;
 }
@@ -152,7 +152,7 @@ function render() {
 }
 
 function renderShelf() {
-  const list = U.tab === 'reading' ? S.reading : U.tab === 'reviews' ? S.reviews : U.tab === 'read' ? S.read : S.tbr;
+  const list = U.tab === 'reading' ? S.reading : U.tab === 'reviews' ? S.reviews : U.tab === 'read' ? S.read : S[U.sub] || S.tbr;
   const sel = U.tab === 'reading' ? curReading()?.id : U.tab === 'reviews' ? U.selV : curTbr()?.id;
   const max = Math.max(3, Math.min(9, Math.floor((Math.min(window.innerWidth, 520) - 170) / 35)));
   const spines = list.slice(0, max).map((b, i) => {
@@ -212,9 +212,16 @@ function coverHtml(b, cls) {
   return `<div class="cover ${cls || ''}" style="background:linear-gradient(160deg,${c[0]},${c[1]});color:${c[2]}"><span class="ct">${esc(b.title)}</span><span class="ca">${esc(b.author || '')}</span>${img ? `<img class="cimg" src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
 }
 
+function outNowBanner() {
+  const out = S.upcoming.filter((b) => b.release && b.release <= todayKey());
+  if (!out.length) return '';
+  out.forEach((b) => { const k = dataKey + ':out:' + b.id; if (!lsGet(k)) { lsSet(k, '1'); if (S.reminder.notify && 'Notification' in window && Notification.permission === 'granted') showNote(b.title + ' is out!', (b.author ? b.author + "'s new book" : 'A book you were waiting for') + ' is out now.'); } });
+  return out.map((b) => `<div class="banner">${rowCover(b)}<p><b>Out now: ${esc(b.title)}</b>${b.author ? ` by ${esc(b.author)}` : ''}</p>
+    <div style="display:flex;flex-direction:column;gap:6px"><button class="btn small" data-act="out-now" data-to="tbr" data-id="${esc(b.id)}">Got it</button><button class="link" data-act="out-now" data-to="wish" data-id="${esc(b.id)}" style="font-size:12px">To wishlist</button></div></div>`).join('');
+}
 function readingView() {
   const b = curReading();
-  let html = installBanner() + reminderCard();
+  let html = installBanner() + outNowBanner() + reminderCard();
   html += `<div class="between"><h2 class="h2">Now reading</h2>${S.reading.length > 1 ? '<span class="muted" style="font-size:13px">Tap a spine to switch</span>' : `<button class="link" data-act="add" data-list="reading">+ Add a book</button>`}</div>`;
   if (!b) {
     html += `<div class="empty"><p class="serif">Nothing on your nightstand yet</p><p>Add the book you're reading, or start one from your To Be Read shelf.</p>
@@ -273,9 +280,56 @@ function reviewsView() {
   return html;
 }
 
+function subTabs() {
+  const n = { tbr: S.tbr.length, wish: S.wish.length, upcoming: S.upcoming.length };
+  return `<div class="seg" role="group" aria-label="Shelves">${[['tbr', 'To Be Read'], ['wish', 'Wishlist'], ['upcoming', 'Upcoming']].map(([k, l]) => `<button type="button" data-act="sub" data-sub="${k}" aria-pressed="${U.sub === k}">${l}${n[k] ? ` <span class="cnt">${n[k]}</span>` : ''}</button>`).join('')}</div>`;
+}
+const rowCover = (b) => safeCover(b.cover) ? `<img class="thumb" src="${esc(safeCover(b.cover))}" alt="" loading="lazy" onerror="this.remove()">` : `<span class="sp" aria-hidden="true" style="background:${cv(b.c)[0]}"></span>`;
+function wishView() {
+  let html = subTabs() + `<div class="between"><h2 class="h2">Wishlist</h2><span class="chip">${S.wish.length} wished for</span></div>`;
+  if (!S.wish.length) html += `<div class="empty"><p class="serif">Nothing on your wishlist yet</p><p>Books you'd love to buy or get as a gift. When you get one, move it to To Be Read.</p></div>`;
+  html += S.wish.map((b) => `<button class="tbr" data-act="edit" data-list="wish" data-id="${esc(b.id)}">${rowCover(b)}<span class="tt"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</span></button>`).join('');
+  return html + `<button class="btn block" data-act="add" data-list="wish">+ Add to wishlist</button>`;
+}
+function upcomingView() {
+  const list = S.upcoming.slice().sort((a, b) => (a.release || '9999').localeCompare(b.release || '9999'));
+  let html = subTabs() + `<div class="between"><h2 class="h2">Upcoming</h2><span class="chip">${S.upcoming.length} coming</span></div>`;
+  if (!list.length) html += `<div class="empty"><p class="serif">No release dates to count down to</p><p>Add books that aren't out yet and I'll tell you when they are.</p></div>`;
+  html += list.map((b) => { const d = b.release ? daysUntil(b.release) : null; const out = d !== null && d <= 0;
+    return `<div class="tbr${out ? ' sel' : ''}"><button class="rowbtn" data-act="edit" data-list="upcoming" data-id="${esc(b.id)}">${rowCover(b)}<span class="tt"><b>${esc(b.title)}</b><span>${esc([b.author, b.release ? fmtDate(b.release) : 'Date not set'].filter(Boolean).join(' · '))}</span></span></button>
+      ${out ? `<span class="chip">Out now!</span>` : d !== null ? `<span class="count"><b>${d}</b>${d === 1 ? 'day' : 'days'}</span>` : ''}</div>`; }).join('');
+  html += `<button class="btn block" data-act="add" data-list="upcoming">+ Add an upcoming book</button>`;
+  html += `<div class="card"><div class="between"><b>Coming soon from authors you read</b></div>`;
+  if (U.suggLoading) html += `<p class="muted" style="font-size:13px"><span class="spin" aria-hidden="true"></span>Checking new releases…</p>`;
+  else if (U.sugg) html += U.sugg.length ? U.sugg.map((x, i) => `<div class="tbr" style="border:0;padding:4px 0">${rowCover(x)}<span class="tt"><b>${esc(x.title)}</b><span>${esc(x.author)} · ${esc(fmtDate(x.release))}</span></span><button class="btn small" data-act="add-sugg" data-i="${i}">Add</button></div>`).join('') : `<p class="muted" style="font-size:13px">No new releases found from your authors right now.</p>`;
+  else html += `<p class="muted" style="font-size:13px">I can look up preorders from the authors on your shelves.</p><button class="btn ghost block" data-act="find-upcoming">Find new releases</button>`;
+  return html + `</div>`;
+}
+async function findUpcoming() {
+  const count = {};
+  [...S.read, ...S.reading, ...S.tbr, ...S.wish].forEach((b) => { const a = (b.author || '').trim(); if (a) count[a] = (count[a] || 0) + 1; });
+  const authors = Object.keys(count).sort((a, b) => count[b] - count[a]).slice(0, 6);
+  if (!authors.length) { U.sugg = []; render(); return; }
+  if (!navigator.onLine) { toast('This needs the internet'); return; }
+  U.suggLoading = true; render();
+  const today = todayKey(); const have = new Set([...S.upcoming, ...S.tbr, ...S.wish, ...S.read, ...S.reading].map((b) => normT(b.title)));
+  const found = [];
+  await Promise.all(authors.map(async (a) => {
+    try {
+      const r = await fetch('https://itunes.apple.com/search?media=ebook&entity=ebook&attribute=authorTerm&limit=50&term=' + encodeURIComponent(a));
+      const j = await r.json();
+      (j.results || []).forEach((x) => { const rel = (x.releaseDate || '').slice(0, 10);
+        if (rel > today && x.trackName && !JUNK.test(x.trackName) && words(x.artistName || '').some((w) => words(a).includes(w)) && !have.has(normT(x.trackName)) && !found.some((f) => normT(f.title) === normT(x.trackName)))
+          found.push({ title: x.trackName, author: (x.artistName || '').split(/,| & /)[0], release: rel, cover: x.artworkUrl100 ? x.artworkUrl100.replace(/\/\d+x\d+bb\./, '/600x900bb.') : '', c: found.length }); });
+    } catch (e) {}
+  }));
+  U.sugg = found.sort((a, b) => a.release.localeCompare(b.release)).slice(0, 12); U.suggLoading = false; render();
+}
 function tbrView() {
+  if (U.sub === 'wish') return wishView();
+  if (U.sub === 'upcoming') return upcomingView();
   const p = curTbr();
-  let html = `<div class="between"><h2 class="h2">To Be Read</h2><span class="chip">${S.tbr.length} on the shelf</span></div>`;
+  let html = subTabs() + `<div class="between"><h2 class="h2">To Be Read</h2><span class="chip">${S.tbr.length} on the shelf</span></div>`;
   if (p) {
     html += `<article class="pick">
       <svg aria-hidden="true" width="120" height="120" viewBox="0 0 24 24" fill="rgba(255,255,255,0.08)" style="position:absolute;right:-24px;top:-20px"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></svg>
@@ -513,6 +567,36 @@ async function searchGoogle(q) {
   return (j.items || []).map((it) => { const v = it.volumeInfo || {}; const t = (v.imageLinks && (v.imageLinks.thumbnail || v.imageLinks.smallThumbnail)) || '';
     return { title: [v.title, v.subtitle].filter(Boolean).join(': ').slice(0, 140), author: (v.authors || [])[0] || '', pages: v.pageCount || 0, year: (v.publishedDate || '').slice(0, 4), cover: t ? t.replace(/^http:/, 'https:').replace('&edge=curl', '') : '' }; });
 }
+const JUNK = /^(summary|study guide|analysis|workbook|conversation starters|quicklet|sparknotes|trivia)\b|\b(summary of|study guide)\b/i;
+const normT = (t) => (t || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, '').replace(/[:\-–—].*$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+async function searchApple(q) {
+  const r = await fetch('https://itunes.apple.com/search?media=ebook&entity=ebook&limit=12&term=' + encodeURIComponent(q));
+  if (!r.ok) throw new Error('ap ' + r.status);
+  const j = await r.json();
+  return (j.results || []).filter((x) => x.trackName && !JUNK.test(x.trackName)).map((x) => ({
+    title: x.trackName.replace(/\s*\((?:[^)]*(?:edition|novel|book \d)[^)]*)\)\s*$/i, '').trim(), author: (x.artistName || '').split(/,| & | and /)[0].trim(), pages: 0,
+    year: (x.releaseDate || '').slice(0, 4), release: (x.releaseDate || '').slice(0, 10),
+    cover: x.artworkUrl100 ? x.artworkUrl100.replace(/\/\d+x\d+bb\./, '/600x900bb.') : '' }));
+}
+async function searchBooks(q) {
+  const [ap, ol] = await Promise.all([searchApple(q).catch(() => []), searchOpenLibrary(q).catch(() => [])]);
+  const out = [];
+  const add = (x) => {
+    if (!x.title) return;
+    const k = normT(x.title) + '|' + normT(x.author).split(' ').pop();
+    const hit = out.find((o) => o.k === k);
+    if (hit) { hit.pages = hit.pages || x.pages; hit.cover = hit.cover || x.cover; hit.release = hit.release || x.release; return; }
+    out.push(Object.assign({ k }, x));
+  };
+  // Best matches from each source first, then the rest.
+  for (let i = 0; i < 12; i++) { if (ap[i]) add(ap[i]); if (ol[i]) add(ol[i]); }
+  const qn = normT(q);
+  out.sort((a, b) => (normT(b.title).includes(qn) ? 1 : 0) - (normT(a.title).includes(qn) ? 1 : 0));
+  if (!out.length) { try { (await searchGoogle(q)).forEach(add); } catch (e) {} }
+  return out;
+}
+const fmtDate = (d) => d ? parseYmd(d).toLocaleDateString([], { month: 'short', day: 'numeric', year: parseYmd(d).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) : '';
+const daysUntil = (d) => Math.round((parseYmd(d) - parseYmd(todayKey())) / 864e5);
 async function runSearch(q) {
   const box = document.getElementById('book-results'); if (!box) return;
   q = q.trim();
@@ -520,24 +604,24 @@ async function runSearch(q) {
   if (!navigator.onLine) { box.innerHTML = '<p class="muted" style="font-size:13px">Search needs the internet. You can still type the book in below.</p>'; return; }
   const seq = ++searchSeq;
   box.innerHTML = '<p class="muted" style="font-size:13px">Searching…</p>';
-  let res = [];
-  try { res = await searchOpenLibrary(q); } catch (e) {}
-  if (!res.some((x) => x.cover)) { try { const g = await searchGoogle(q); res = g.length ? g : res; } catch (e) {} }
+  const res = await searchBooks(q);
   if (seq !== searchSeq) return;
-  lastResults = res.filter((x) => x.title).slice(0, 8);
+  lastResults = res.slice(0, 10);
   box.innerHTML = lastResults.length ? lastResults.map((x, i) => `<button type="button" class="result" data-act="pick-result" data-i="${i}">
       ${safeCover(x.cover) ? `<img src="${esc(x.cover)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;noimg&quot;></span>'">` : '<span class="noimg"></span>'}
-      <span class="tt"><b>${esc(x.title)}</b><span>${esc([x.author, x.year, x.pages ? x.pages + ' pages' : ''].filter(Boolean).join(' · '))}</span></span></button>`).join('')
-    : '<p class="muted" style="font-size:13px">No matches. Try fewer words, or type it in below.</p>';
+      <span class="tt"><b>${esc(x.title)}</b><span>${esc([x.author, x.release && x.release > todayKey() ? 'Coming ' + fmtDate(x.release) : x.year, x.pages ? x.pages + ' pages' : ''].filter(Boolean).join(' · '))}</span></span></button>`).join('')
+    : '<p class="muted" style="font-size:13px">No matches. Try just the title, or the author\'s last name. You can always type it in below.</p>';
 }
 function pickResult(i) {
   const x = lastResults[i]; if (!x) return;
   const f = document.querySelector('form[data-form=book]'); if (!f) return;
-  f.title.value = x.title; f.author.value = x.author; if (x.pages) f.pages.value = x.pages;
+  f.title.value = x.title; f.author.value = x.author; if (x.pages && f.pages) f.pages.value = x.pages;
+  if (f.release && x.release) f.release.value = x.release;
+  if (x.release && x.release > todayKey() && U.sheet.list !== 'upcoming' && !U.sheet.id) toast('Heads up: this comes out ' + fmtDate(x.release) + '. You can add it to Upcoming instead.');
   U.sheet.cover = safeCover(x.cover);
   document.getElementById('book-picked').innerHTML = pickedHtml(U.sheet.cover);
   document.getElementById('book-results').innerHTML = '';
-  toast(x.cover ? 'Got it, cover and all' : 'Got it (no cover found)');
+  if (!(x.release && x.release > todayKey() && U.sheet.list !== 'upcoming')) toast(x.cover ? 'Got it, cover and all' : 'Got it (no cover found)');
 }
 document.addEventListener('input', (e) => { if (e.target.id === 'book-q') { clearTimeout(searchTimer); const v = e.target.value; searchTimer = setTimeout(() => runSearch(v), 450); } });
 document.addEventListener('keydown', (e) => { if (e.target.id === 'book-q' && e.key === 'Enter') { e.preventDefault(); clearTimeout(searchTimer); runSearch(e.target.value); } });
@@ -547,7 +631,7 @@ function sheetBody(s) {
   if (s.type === 'book') {
     const b = s.id ? (S[s.list].find((x) => x.id === s.id) || {}) : {};
     const editing = !!s.id;
-    return `<h2 id="sheet-title">${editing ? 'Edit book' : s.list === 'reading' ? 'Add a book' : s.list === 'read' ? "Add a book I've read" : 'Add to To Be Read'}</h2>
+    return `<h2 id="sheet-title">${editing ? 'Edit book' : ({ reading: 'Add a book', read: "Add a book I've read", wish: 'Add to my wishlist', upcoming: 'Add an upcoming book' })[s.list] || 'Add to To Be Read'}</h2>
     ${editing ? '' : `<button type="button" class="btn ghost block" data-act="scan">${CAM} Take a photo of my books instead</button>`}
     <div class="search">
       <label class="lab" for="book-q">${editing ? 'Find the cover or details' : 'Search for a book'}</label>
@@ -561,10 +645,11 @@ function sheetBody(s) {
       <label class="lab">Author<input class="field" name="author" value="${esc(b.author || '')}" autocomplete="off" placeholder="Optional"></label>
       <div class="two">
         <label class="lab">Total pages<input class="field" name="pages" type="number" inputmode="numeric" min="1" value="${b.pages || ''}" placeholder="e.g. 384"></label>
-        ${s.list === 'reading' ? `<label class="lab">Page I'm on<input class="field" name="read" type="number" inputmode="numeric" min="0" value="${b.read ?? 0}"></label>` : '<span></span>'}
+        ${s.list === 'reading' ? `<label class="lab">Page I'm on<input class="field" name="read" type="number" inputmode="numeric" min="0" value="${b.read ?? 0}"></label>` : s.list === 'upcoming' ? `<label class="lab">Release date<input class="field" name="release" type="date" value="${esc(b.release || '')}"></label>` : '<span></span>'}
       </div>
       <p class="err" data-err hidden></p>
       <button class="btn block" type="submit">${editing ? 'Save changes' : 'Add to shelf'}</button>
+      ${editing && (s.list === 'wish' || s.list === 'upcoming') ? `<div class="two"><button type="button" class="btn dark" data-act="move-to" data-to="tbr">${s.list === 'wish' ? 'I got it!' : 'Got it!'} To Be Read</button>${s.list === 'upcoming' ? '<button type="button" class="btn ghost" data-act="move-to" data-to="wish">To wishlist</button>' : ''}</div>` : ''}
       ${editing && s.list !== 'read' ? `<button type="button" class="btn dark block" data-act="mark-read">${s.list === 'reading' ? 'I finished it' : "I've already read it"}</button>` : ''}
       ${editing && s.list === 'read' ? `<button type="button" class="btn ghost block" data-act="read-to-tbr">Move to To Be Read</button>` : ''}
       ${editing ? `<div class="two">${s.list === 'reading' ? '<button type="button" class="btn ghost" data-act="move-tbr">Back to To Be Read</button>' : ''}<button type="button" class="btn danger" data-act="del-book">${U.armDelete === s.id ? 'Tap again to delete' : 'Delete book'}</button></div>` : ''}
@@ -680,6 +765,7 @@ document.addEventListener('click', async (e) => {
       if (U.tab === 'reading') { U.selR = id; U.justSaved = false; }
       else if (U.tab === 'tbr') U.selT = id;
       else if (U.tab === 'read') { openSheet('book', { list: 'read', id }); return; }
+      else if (U.tab === 'tbr' && U.sub !== 'tbr') { openSheet('book', { list: U.sub, id }); return; }
       else { U.selV = id; render(); const r = document.getElementById('rv-' + id); if (r) r.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
       render(); break;
     case 'yes': markRead(true); save(); toast('Yay! Another heart for your streak'); break;
@@ -691,6 +777,16 @@ document.addEventListener('click', async (e) => {
     case 'add': openSheet('book', { list: el.dataset.list, focus: true }); break;
     case 'edit': openSheet('book', { list: el.dataset.list, id }); break;
     case 'pick-result': pickResult(Number(el.dataset.i)); break;
+    case 'sub': U.sub = el.dataset.sub; render(); break;
+    case 'move-to': {
+      const s2 = U.sheet; const b = S[s2.list].find((x) => x.id === s2.id); if (!b) return;
+      S[s2.list] = S[s2.list].filter((x) => x.id !== b.id); const to = el.dataset.to;
+      S[to].unshift({ id: b.id, title: b.title, author: b.author || '', pages: b.pages || 0, cover: b.cover || '', c: b.c });
+      closeSheet(); U.sub = to; save(); toast(to === 'tbr' ? 'On your To Be Read shelf' : 'On your wishlist'); break;
+    }
+    case 'out-now': { const b = S.upcoming.find((x) => x.id === id); if (!b) return; S.upcoming = S.upcoming.filter((x) => x.id !== id); const to = el.dataset.to; S[to].unshift({ id: b.id, title: b.title, author: b.author || '', pages: b.pages || 0, cover: b.cover || '', c: b.c }); save(); toast(to === 'tbr' ? 'On your To Be Read shelf' : 'On your wishlist'); break; }
+    case 'find-upcoming': findUpcoming(); break;
+    case 'add-sugg': { const x = (U.sugg || [])[Number(el.dataset.i)]; if (!x) return; S.upcoming.push({ id: uid(), title: x.title, author: x.author, pages: 0, cover: safeCover(x.cover), c: nextColor(), release: x.release }); U.sugg.splice(Number(el.dataset.i), 1); save(); toast('Added to Upcoming'); break; }
     case 'mark-read': {
       const s2 = U.sheet; const b = S[s2.list].find((x) => x.id === s2.id); if (!b) return;
       S[s2.list] = S[s2.list].filter((x) => x.id !== b.id);
@@ -801,11 +897,13 @@ document.addEventListener('submit', async (e) => {
     if (pages) read = Math.min(read, pages);
     if (s.id) {
       const b = S[s.list].find((x) => x.id === s.id);
-      Object.assign(b, { title, author, pages }); if (s.cover !== undefined) b.cover = s.cover; if (s.list === 'reading') { if (b.read !== read) b.savedAt = Date.now(); b.read = read; }
+      Object.assign(b, { title, author, pages }); if (s.cover !== undefined) b.cover = s.cover; if (s.list === 'upcoming') b.release = String(f.get('release') || ''); if (s.list === 'reading') { if (b.read !== read) b.savedAt = Date.now(); b.read = read; }
     } else {
       const b = { id: uid(), title, author, pages, c: nextColor(), cover: s.cover || '' };
       if (s.list === 'reading') { Object.assign(b, { read, savedAt: read ? Date.now() : null }); S.reading.unshift(b); U.selR = b.id; }
       else if (s.list === 'read') { b.addedAt = todayKey(); S.read.unshift(b); }
+      else if (s.list === 'wish') S.wish.unshift(b);
+      else if (s.list === 'upcoming') { b.release = String(f.get('release') || ''); S.upcoming.push(b); }
       else { S.tbr.unshift(b); U.selT = b.id; }
     }
     closeSheet(); U.justSaved = false; save(); toast(s.id ? 'Saved' : 'Added to your shelf');
