@@ -47,7 +47,7 @@ const blank = (name) => ({ v: 1, name: name || 'Reader', reading: [], tbr: [], r
 let S = null;            // saved data
 let user = null;         // supabase user or null
 let dataKey = 'bn:data:local';
-const U = { sub: 'tbr', tab: 'reading', selR: null, selT: null, selV: null, justSaved: false, sheet: null, authMode: 'in', armDelete: null };
+const U = { libF: 'all', libSort: 'recent', sub: 'tbr', tab: 'reading', selR: null, selT: null, selV: null, justSaved: false, sheet: null, authMode: 'in', armDelete: null };
 
 function normalize(d, name) {
   const b = blank(name);
@@ -113,6 +113,7 @@ async function startSession(u) {
   lsSet(dataKey, JSON.stringify(S));
   mirrorReminder();
   showApp();
+  setTimeout(fixCovers, 4000);
 }
 function endSession() {
   user = null; S = null; dataKey = 'bn:data:local';
@@ -152,7 +153,7 @@ function render() {
 }
 
 function renderShelf() {
-  const list = U.tab === 'reading' ? S.reading : U.tab === 'reviews' ? S.reviews : U.tab === 'read' ? S.read : S[U.sub] || S.tbr;
+  const list = U.tab === 'reading' ? S.reading : U.tab === 'reviews' ? S.reviews : U.tab === 'read' ? S.read : U.tab === 'library' ? allBooks().map((x) => x.b) : S[U.sub] || S.tbr;
   const sel = U.tab === 'reading' ? curReading()?.id : U.tab === 'reviews' ? U.selV : curTbr()?.id;
   const max = Math.max(3, Math.min(9, Math.floor((Math.min(window.innerWidth, 520) - 170) / 35)));
   const spines = list.slice(0, max).map((b, i) => {
@@ -316,7 +317,7 @@ async function findUpcoming() {
   const found = [];
   await Promise.all(authors.map(async (a) => {
     try {
-      const r = await fetch('https://itunes.apple.com/search?media=ebook&entity=ebook&attribute=authorTerm&limit=50&term=' + encodeURIComponent(a));
+      const r = await fetch('https://itunes.apple.com/search?media=ebook&entity=ebook&country=US&lang=en_us&attribute=authorTerm&limit=50&term=' + encodeURIComponent(a));
       const j = await r.json();
       (j.results || []).forEach((x) => { const rel = (x.releaseDate || '').slice(0, 10);
         if (rel > today && x.trackName && !JUNK.test(x.trackName) && words(x.artistName || '').some((w) => words(a).includes(w)) && !have.has(normT(x.trackName)) && !found.some((f) => normT(f.title) === normT(x.trackName)))
@@ -378,9 +379,44 @@ function readView() {
   return html;
 }
 
+const LIB = [['reading', 'Reading'], ['tbr', 'To Be Read'], ['read', 'Read'], ['wish', 'Wishlist'], ['upcoming', 'Upcoming']];
+function allBooks() {
+  const out = []; LIB.forEach(([l, name]) => (S[l] || []).forEach((b, i) => out.push({ b, list: l, name, i })));
+  return out;
+}
+function findBook(id) { return allBooks().find((x) => x.b.id === id); }
+function libraryView() {
+  const all = allBooks();
+  const n = (l) => all.filter((x) => x.list === l).length;
+  return `<div class="between"><h2 class="h2">All my books</h2><span class="chip">${all.length} books</span></div>
+    <input id="lib-q" class="field" type="search" placeholder="Search my books by title or author" autocomplete="off" value="${esc(U.libQ || '')}">
+    <div class="chips" role="group" aria-label="Show">${[['all', 'All', all.length], ...LIB.map(([l, nm]) => [l, nm, n(l)])].filter((x) => x[0] === 'all' || x[2]).map(([f, nm, c]) => `<button type="button" data-act="lib-filter" data-f="${f}" aria-pressed="${U.libF === f}">${nm} <span class="cnt">${c}</span></button>`).join('')}</div>
+    <div class="between" style="margin-top:-4px"><span class="muted" id="lib-count" style="font-size:13px"></span>
+      <label class="muted" style="font-size:13px">Sort <select id="lib-sort" class="mini-select">${[['recent', 'Recently added'], ['title', 'Title'], ['author', 'Author']].map(([v, l]) => `<option value="${v}"${U.libSort === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
+    <div id="lib-grid" class="lib-grid">${libGrid()}</div>`;
+}
+function libGrid() {
+  const q = (U.libQ || '').toLowerCase().trim();
+  let list = allBooks().filter((x) => (U.libF === 'all' || x.list === U.libF) && (!q || (x.b.title + ' ' + (x.b.author || '')).toLowerCase().includes(q)));
+  if (U.libSort === 'title') list.sort((a, b) => a.b.title.localeCompare(b.b.title));
+  else if (U.libSort === 'author') list.sort((a, b) => (a.b.author || '~').split(' ').pop().localeCompare((b.b.author || '~').split(' ').pop()) || a.b.title.localeCompare(b.b.title));
+  setTimeout(() => { const c = document.getElementById('lib-count'); if (c) c.textContent = list.length === 1 ? '1 book' : list.length + ' books'; });
+  if (!list.length) return `<div class="empty" style="grid-column:1/-1"><p class="serif">${q ? 'No books match that' : 'No books here yet'}</p></div>`;
+  return list.map(({ b, list: l, name }) => {
+    const c = cv(b.c), u = safeCover(b.cover);
+    const rv = l === 'read' && S.reviews.find((r) => r.title.toLowerCase() === b.title.toLowerCase());
+    const tag = l === 'reading' && b.pages ? Math.round(100 * (b.read || 0) / b.pages) + '%' : l === 'upcoming' && b.release ? fmtDate(b.release) : name;
+    return `<button class="lib-book" data-act="spine" data-id="${esc(b.id)}" aria-label="${esc(b.title)}, ${esc(name)}">
+      <span class="lib-cover" style="background:${c[0]};color:${c[2]}">${u ? `<img src="${esc(u)}" alt="" loading="lazy" onerror="this.remove()">` : ''}<span class="lib-t">${esc(b.title)}</span>
+      <span class="lib-tag lt-${l}">${esc(tag)}</span>${rv ? `<span class="lib-stars">${'♥'.repeat(rv.stars || 0)}</span>` : ''}</span>
+      <b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</button>`;
+  }).join('');
+}
+document.addEventListener('input', (e) => { if (e.target.id === 'lib-q') { U.libQ = e.target.value; const g = document.getElementById('lib-grid'); if (g) g.innerHTML = libGrid(); } });
+document.addEventListener('change', (e) => { if (e.target.id === 'lib-sort') { U.libSort = e.target.value; const g = document.getElementById('lib-grid'); if (g) g.innerHTML = libGrid(); } });
 function renderMain() {
   const m = $('#main');
-  m.innerHTML = U.tab === 'reading' ? readingView() : U.tab === 'reviews' ? reviewsView() : U.tab === 'read' ? readView() : tbrView();
+  m.innerHTML = U.tab === 'reading' ? readingView() : U.tab === 'reviews' ? reviewsView() : U.tab === 'read' ? readView() : U.tab === 'library' ? libraryView() : tbrView();
 }
 
 function renderNav() {
@@ -388,9 +424,10 @@ function renderNav() {
     reading: '<path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"/>',
     reviews: `<path d="${HEART}"/>`,
     tbr: `<path d="${RIBBON}"/>`,
-    read: '<path d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d="M8 11l2.5 2.5L15 9"/>'
+    read: '<path d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d="M8 11l2.5 2.5L15 9"/>',
+    library: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'
   };
-  $('#nav').innerHTML = [['reading','Reading'],['tbr','To Be Read'],['read','Read'],['reviews','Reviews']].map(([id, label]) =>
+  $('#nav').innerHTML = [['reading','Reading'],['tbr','To Be Read'],['read','Read'],['reviews','Reviews'],['library','All books']].map(([id, label]) =>
     `<button data-act="tab" data-tab="${id}"${U.tab === id ? ' aria-current="page"' : ''}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icons[id]}</svg><span>${label}</span></button>`).join('');
 }
 
@@ -552,10 +589,49 @@ function pickedHtml(cover) {
   const u = safeCover(cover);
   return u ? `<img src="${esc(u)}" alt="Chosen cover" onerror="this.remove()"><button type="button" class="link" data-act="clear-cover">Remove cover</button>` : '';
 }
-let searchTimer = null, searchSeq = 0, lastResults = [];
+let searchTimer = null, searchSeq = 0, lastResults = [], coverOpts = [];
+async function appleCovers(title, author) {
+  const r = await fetch('https://itunes.apple.com/search?media=ebook&entity=ebook&country=US&lang=en_us&limit=15&term=' + encodeURIComponent(title + ' ' + (author || '')));
+  if (!r.ok) throw new Error('ap ' + r.status);
+  const t = normT(title), a = words(author || '');
+  return ((await r.json()).results || []).filter((x) => x.artworkUrl100 && !JUNK.test(x.trackName || '') && normT(x.trackName) === t && (!a.length || words(x.artistName || '').some((w) => a.includes(w))))
+    .map((x) => x.artworkUrl100.replace(/\/\d+x\d+bb\./, '/600x900bb.'));
+}
+async function coverOptions() {
+  const box = document.getElementById('cover-opts'); const f = document.querySelector('form[data-form=book]'); if (!box || !f) return;
+  const title = f.title.value.trim(), author = f.author.value.trim(); if (!title) return;
+  if (!navigator.onLine) { toast('This needs the internet'); return; }
+  box.innerHTML = '<p class="muted" style="font-size:13px"><span class="spin" aria-hidden="true"></span>Finding covers…</p>';
+  const [ap, ol] = await Promise.all([appleCovers(title, author).catch(() => []),
+    fetch('https://openlibrary.org/search.json?limit=5&lang=en&fields=title,cover_i,cover_edition_key&q=' + encodeURIComponent(title + ' ' + author)).then((r) => r.json()).then((j) => (j.docs || []).filter((d) => d.cover_i && normT(d.title) === normT(title)).map((d) => olCover(d.cover_i))).catch(() => [])]);
+  coverOpts = [...new Set([...ap, ...ol])].slice(0, 9);
+  box.innerHTML = coverOpts.length ? coverOpts.map((u, i) => `<button type="button" data-act="use-cover" data-i="${i}" aria-label="Use cover ${i + 1}"><img src="${esc(u)}" alt="" loading="lazy" onerror="this.parentNode.remove()"></button>`).join('')
+    : '<p class="muted" style="font-size:13px">No other covers found for this title.</p>';
+}
+/* One-time pass: swap Open Library covers (sometimes a foreign edition) for the English Apple Books cover. */
+let coverFixRunning = false;
+async function fixCovers() {
+  if (coverFixRunning || !S || (S.coverFix || 0) >= 1 || !navigator.onLine) return;
+  coverFixRunning = true;
+  const lists = ['reading', 'tbr', 'read', 'wish', 'upcoming', 'reviews'];
+  const todo = []; lists.forEach((l) => (S[l] || []).forEach((b) => { if (b.title && (!b.cover || /covers\.openlibrary\.org/.test(b.cover))) todo.push(b); }));
+  const cache = {};
+  for (const b of todo) {
+    const k = normT(b.title) + '|' + (b.author || '');
+    try {
+      if (!(k in cache)) { cache[k] = (await appleCovers(b.title, b.author))[0] || null; await new Promise((r) => setTimeout(r, 1500)); }
+      if (cache[k]) {
+        lists.forEach((l) => (S[l] || []).forEach((x) => { if (normT(x.title) === normT(b.title) && (x.author || '') === (b.author || '') && (!x.cover || /covers\.openlibrary\.org/.test(x.cover))) x.cover = cache[k]; }));
+        save();
+      }
+    } catch (e) { if (/ap 4/.test(String(e))) break; }
+  }
+  if (S) { S.coverFix = 1; save(); }
+  coverFixRunning = false;
+}
 const olCover = (id) => `https://covers.openlibrary.org/b/id/${id}-M.jpg`;
 async function searchOpenLibrary(q) {
-  const r = await fetch('https://openlibrary.org/search.json?limit=8&fields=title,author_name,number_of_pages_median,cover_i,first_publish_year&q=' + encodeURIComponent(q));
+  const r = await fetch('https://openlibrary.org/search.json?limit=8&lang=en&fields=title,author_name,number_of_pages_median,cover_i,first_publish_year&q=' + encodeURIComponent(q));
   if (!r.ok) throw new Error('ol ' + r.status);
   const j = await r.json();
   return (j.docs || []).map((d) => ({ title: d.title || '', author: (d.author_name || [])[0] || '', pages: d.number_of_pages_median || 0, year: d.first_publish_year || '', cover: d.cover_i ? olCover(d.cover_i) : '' }));
@@ -570,7 +646,7 @@ async function searchGoogle(q) {
 const JUNK = /^(summary|study guide|analysis|workbook|conversation starters|quicklet|sparknotes|trivia)\b|\b(summary of|study guide)\b/i;
 const normT = (t) => (t || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, '').replace(/[:\-–—].*$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
 async function searchApple(q) {
-  const r = await fetch('https://itunes.apple.com/search?media=ebook&entity=ebook&limit=12&term=' + encodeURIComponent(q));
+  const r = await fetch('https://itunes.apple.com/search?media=ebook&entity=ebook&country=US&lang=en_us&limit=12&term=' + encodeURIComponent(q));
   if (!r.ok) throw new Error('ap ' + r.status);
   const j = await r.json();
   return (j.results || []).filter((x) => x.trackName && !JUNK.test(x.trackName)).map((x) => ({
@@ -579,13 +655,13 @@ async function searchApple(q) {
     cover: x.artworkUrl100 ? x.artworkUrl100.replace(/\/\d+x\d+bb\./, '/600x900bb.') : '' }));
 }
 async function searchBooks(q) {
-  const [ap, ol] = await Promise.all([searchApple(q).catch(() => []), searchOpenLibrary(q).catch(() => [])]);
+  const [ap, ol] = await Promise.all([searchApple(q).then((a) => a.map((x) => Object.assign(x, { src: 'ap' }))).catch(() => []), searchOpenLibrary(q).catch(() => [])]);
   const out = [];
   const add = (x) => {
     if (!x.title) return;
     const k = normT(x.title) + '|' + normT(x.author).split(' ').pop();
     const hit = out.find((o) => o.k === k);
-    if (hit) { hit.pages = hit.pages || x.pages; hit.cover = hit.cover || x.cover; hit.release = hit.release || x.release; return; }
+    if (hit) { hit.pages = hit.pages || x.pages; if (x.src === 'ap' && x.cover) hit.cover = x.cover; else hit.cover = hit.cover || x.cover; hit.release = hit.release || x.release; return; }
     out.push(Object.assign({ k }, x));
   };
   // Best matches from each source first, then the rest.
@@ -639,6 +715,7 @@ function sheetBody(s) {
       <div id="book-results" class="results" aria-live="polite"></div>
     </div>
     <div id="book-picked" class="picked">${pickedHtml(s.cover !== undefined ? s.cover : b.cover)}</div>
+    ${editing ? `<div class="covers-pick"><button type="button" class="btn ghost block" data-act="cover-options">Pick a different cover</button><div id="cover-opts" class="cover-opts"></div></div>` : ''}
     <form data-form="book" class="card" style="border:0;padding:0" novalidate>
       <p class="muted" style="font-size:13px;margin:0">${editing ? 'Or edit by hand:' : 'Or type it in yourself:'}</p>
       <label class="lab">Title<input class="field" name="title" required value="${esc(b.title || '')}" autocomplete="off" placeholder="The book's title"></label>
@@ -763,9 +840,10 @@ document.addEventListener('click', async (e) => {
     case 'tab': U.tab = el.dataset.tab; U.justSaved = false; render(); window.scrollTo({ top: 0 }); break;
     case 'spine':
       if (U.tab === 'reading') { U.selR = id; U.justSaved = false; }
+      else if (U.tab === 'tbr' && U.sub !== 'tbr') { openSheet('book', { list: U.sub, id }); return; }
       else if (U.tab === 'tbr') U.selT = id;
       else if (U.tab === 'read') { openSheet('book', { list: 'read', id }); return; }
-      else if (U.tab === 'tbr' && U.sub !== 'tbr') { openSheet('book', { list: U.sub, id }); return; }
+      else if (U.tab === 'library') { const f = findBook(id); if (f) openSheet('book', { list: f.list, id }); return; }
       else { U.selV = id; render(); const r = document.getElementById('rv-' + id); if (r) r.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
       render(); break;
     case 'yes': markRead(true); save(); toast('Yay! Another heart for your streak'); break;
@@ -808,6 +886,10 @@ document.addEventListener('click', async (e) => {
     case 'del-read':
       if (U.armDelete !== id) { U.armDelete = id; el.textContent = 'Tap again'; return; }
       S.read = S.read.filter((b) => b.id !== id); U.armDelete = null; save(); break;
+    case 'cover-options': coverOptions(); break;
+    case 'use-cover': U.sheet.cover = coverOpts[Number(el.dataset.i)]; document.getElementById('book-picked').innerHTML = pickedHtml(U.sheet.cover); document.querySelectorAll('.cover-opts button').forEach((x) => x.classList.toggle('on', x === el)); toast('Cover picked. Tap Save to keep it'); break;
+    case 'lib-filter': U.libF = el.dataset.f; renderMain(); break;
+    case 'lib-sort': U.libSort = el.value; break;
     case 'clear-cover': U.sheet.cover = ''; document.getElementById('book-picked').innerHTML = ''; break;
     case 'del-book': {
       const s = U.sheet;
